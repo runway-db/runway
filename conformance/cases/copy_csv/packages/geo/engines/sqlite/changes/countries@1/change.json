@@ -1,0 +1,6 @@
+{
+  "name": "countries",
+  "revision": 1,
+  "hash": "h:[\"countries\", 1, [], [\"BEGIN\", \"CREATE TABLE countries (code TEXT PRIMARY KEY, name TEXT, note TEXT)\", {\"table\": \"countries\", \"columns\": [\"code\", \"name\", \"note\"], \"file\": \"data/countries.csv\", \"format\": \"csv\", \"header\": true, \"delimiter\": \",\", \"quote\": \"\\\"\", \"null\": \"\"}, \"COMMIT\"], null]",
+  "revert_hash": "h:revert:[\"DROP TABLE countries\"]"
+}

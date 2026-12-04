@@ -1,0 +1,6 @@
+{
+  "name": "create_users",
+  "revision": 1,
+  "hash": "h:[\"create_users\", 1, [], [\"BEGIN\", \"CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL)\", \"COMMIT\"], [\"SELECT id, name FROM users WHERE 1 = 0\"]]",
+  "revert_hash": "h:revert:[\"DROP TABLE users\"]"
+}

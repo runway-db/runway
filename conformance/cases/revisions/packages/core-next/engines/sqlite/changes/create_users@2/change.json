@@ -1,0 +1,6 @@
+{
+  "name": "create_users",
+  "revision": 2,
+  "hash": "h:[\"create_users\", 2, [], [\"ALTER TABLE users ADD COLUMN email TEXT\"], [\"SELECT email FROM users WHERE 1 = 0\"]]",
+  "revert_hash": "h:revert:[\"ALTER TABLE users DROP COLUMN email\"]"
+}
