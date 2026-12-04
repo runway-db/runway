@@ -118,7 +118,7 @@ impl BuildError {
 }
 
 /// Check a change, plan or package name.
-pub(crate) fn validate_name(what: &'static str, name: &str) -> Result<(), BuildError> {
+pub fn validate_name(what: &'static str, name: &str) -> Result<(), BuildError> {
     let invalid = |reason| {
         Err(BuildError::InvalidName {
             what,

@@ -31,7 +31,7 @@ pub(crate) enum AddSubcommand {
 impl ExecutableCommand for AddCommand {
     fn run(&self) -> u8 {
         let target_path = self.path.clone().unwrap_or_else(|| PathBuf::from("."));
-        let _project = match Project::load(&target_path) {
+        let project = match Project::load(&target_path) {
             Ok(p) => p,
             Err(e) => {
                 eprintln!("Error loading project at {:?}: {e}", target_path);
@@ -40,8 +40,8 @@ impl ExecutableCommand for AddCommand {
         };
 
         match &self.command {
-            AddSubcommand::Change(cmd) => cmd.run(&target_path),
-            AddSubcommand::Plan(cmd) => cmd.run(&target_path),
+            AddSubcommand::Change(cmd) => cmd.run(&project),
+            AddSubcommand::Plan(cmd) => cmd.run(&project),
         }
     }
 }
@@ -89,6 +89,9 @@ mod tests {
         let cmd = AddCommand {
             command: AddSubcommand::Change(AddChangeCommand {
                 name: "new_change".to_string(),
+                requires: None,
+                no_requires: false,
+                description: None,
             }),
             path: Some(tmp_dir.path().to_path_buf()),
         };
@@ -115,6 +118,9 @@ mod tests {
         let cmd = AddCommand {
             command: AddSubcommand::Plan(AddPlanCommand {
                 name: "new_plan".to_string(),
+                targets: None,
+                parent: None,
+                no_parent: false,
             }),
             path: Some(tmp_dir.path().to_path_buf()),
         };
@@ -122,6 +128,72 @@ mod tests {
         assert_eq!(cmd.run(), 0);
         assert!(tmp_dir.path().join("plans/new_plan").is_dir());
         assert!(tmp_dir.path().join("plans/new_plan/plan.toml").exists());
+    }
+
+    fn add_change(dir: &std::path::Path, name: &str) {
+        let cmd = AddCommand {
+            command: AddSubcommand::Change(AddChangeCommand {
+                name: name.to_string(),
+                requires: None,
+                no_requires: false,
+                description: None,
+            }),
+            path: Some(dir.to_path_buf()),
+        };
+        assert_eq!(cmd.run(), 0);
+    }
+
+    fn add_plan(dir: &std::path::Path, name: &str) {
+        let cmd = AddCommand {
+            command: AddSubcommand::Plan(AddPlanCommand {
+                name: name.to_string(),
+                targets: None,
+                parent: None,
+                no_parent: false,
+            }),
+            path: Some(dir.to_path_buf()),
+        };
+        assert_eq!(cmd.run(), 0);
+    }
+
+    fn read(dir: &std::path::Path, path: &str) -> String {
+        fs::read_to_string(dir.join(path)).unwrap()
+    }
+
+    #[test]
+    fn new_changes_and_plans_follow_the_end_points() {
+        let tmp_dir = setup_test_project();
+        let dir = tmp_dir.path();
+        add_change(dir, "a");
+        assert_eq!(read(dir, "changes/a/change.toml"), "requires = []\n");
+        add_change(dir, "b");
+        assert_eq!(read(dir, "changes/b/change.toml"), "requires = [\"a\"]\n");
+        // Two end points after a branch.
+        fs::write(dir.join("changes/c/change.toml"), "").ok();
+        let cmd = AddCommand {
+            command: AddSubcommand::Change(AddChangeCommand {
+                name: "c".to_string(),
+                requires: Some(vec!["a".to_string()]),
+                no_requires: false,
+                description: None,
+            }),
+            path: Some(dir.to_path_buf()),
+        };
+        assert_eq!(cmd.run(), 0);
+        add_plan(dir, "v1");
+        assert_eq!(
+            read(dir, "plans/v1/plan.toml"),
+            "targets = [\"b\", \"c\"]\n"
+        );
+
+        // After a plan, it's the only end point.
+        add_change(dir, "d");
+        assert_eq!(read(dir, "changes/d/change.toml"), "requires = [\"@v1\"]\n");
+        add_plan(dir, "v2");
+        assert_eq!(
+            read(dir, "plans/v2/plan.toml"),
+            "parent = \"v1\"\ntargets = [\"d\"]\n"
+        );
     }
 
     #[test]
@@ -132,6 +204,9 @@ mod tests {
         let cmd = AddCommand {
             command: AddSubcommand::Change(AddChangeCommand {
                 name: "existing".to_string(),
+                requires: None,
+                no_requires: false,
+                description: None,
             }),
             path: Some(tmp_dir.path().to_path_buf()),
         };
@@ -147,6 +222,9 @@ mod tests {
         let cmd = AddCommand {
             command: AddSubcommand::Plan(AddPlanCommand {
                 name: "existing".to_string(),
+                targets: None,
+                parent: None,
+                no_parent: false,
             }),
             path: Some(tmp_dir.path().to_path_buf()),
         };

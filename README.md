@@ -48,6 +48,7 @@ Create a new migration named `create_users`:
 ```bash
 runway add change create_users
 ```
+Its `requires` are filled in with the graph's current end points (changes and plans nothing depends on yet), so forgetting a dependency doesn't happen. Override with `--requires a,b` or `--no-requires`, or set `[defaults] requires = "none"` in `runway.toml`. The scripts start from templates that open and commit their own transaction (or explain why not, on MySQL).
 
 ### 3. Apply Migrations
 Apply all pending migrations straight from the project (the engine comes from the URL):
@@ -63,7 +64,7 @@ Group recent changes into a versioned plan:
 ```bash
 runway add plan v1.0
 ```
-Edit `plans/v1.0/plan.toml` to include your target changes.
+Its `parent` is the latest plan and its `targets` are the current end points; edit `plans/v1.0/plan.toml` to change them.
 
 ### 5. Lock a Plan
 Freeze the state of a plan for production:

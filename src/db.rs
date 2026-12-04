@@ -8,14 +8,17 @@ use std::str::FromStr;
 pub enum DatabaseEngine {
     #[serde(rename = "postgres")]
     #[serde(alias = "postgresql")]
+    #[cfg_attr(feature = "cli", value(alias = "postgresql"))]
     Postgres,
     #[serde(rename = "sqlite")]
     Sqlite,
     #[serde(rename = "mssql")]
     #[serde(alias = "sqlserver")]
+    #[cfg_attr(feature = "cli", value(alias = "sqlserver"))]
     MSSQL,
     #[serde(rename = "mysql")]
     #[serde(alias = "mariadb")]
+    #[cfg_attr(feature = "cli", value(name = "mysql", alias = "mariadb"))]
     MySQL,
 }
 

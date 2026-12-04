@@ -7,9 +7,9 @@ pub mod plan;
 pub mod project;
 
 pub use change::{Change, Requirement};
-pub use error::BuildError;
+pub use error::{BuildError, validate_name};
 pub use plan::{LockEntry, Plan, PlanLock};
-pub use project::{EngineBuild, Node, Project};
+pub use project::{EngineBuild, Node, Project, RequiresDefault};
 
 use crate::package::writer;
 use std::path::Path;

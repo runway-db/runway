@@ -23,6 +23,27 @@ pub struct ProjectConfig {
     pub vars: BTreeMap<String, String>,
     #[serde(default)]
     pub dependencies: BTreeMap<String, DependencyConfig>,
+    #[serde(default)]
+    pub defaults: DefaultsConfig,
+}
+
+/// `[defaults]`: how `runway add` fills things in.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DefaultsConfig {
+    #[serde(default)]
+    pub requires: RequiresDefault,
+}
+
+/// What `runway add change` puts in `requires` when none are given.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum RequiresDefault {
+    /// The graph's current end points.
+    #[default]
+    Tips,
+    /// Nothing.
+    None,
 }
 
 /// An entry under `[dependencies]`.
@@ -363,10 +384,51 @@ impl Project {
         })
     }
 
-    fn graph(
+    /// The entries nothing depends on yet, for one engine, in execution
+    /// order: what a new change should require.
+    pub fn end_points(&self, engine: &DatabaseEngine) -> Result<Vec<Node>, BuildError> {
+        let enabled: BTreeMap<String, ()> = self
+            .changes
+            .values()
+            .filter(|c| c.enabled_for_engine(engine))
+            .map(|c| (c.name().to_string(), ()))
+            .collect();
+        let graph = self.graph(engine, &enabled)?;
+        Ok(graph
+            .order()?
+            .into_iter()
+            .filter(|node| !graph.has_children(node))
+            .collect())
+    }
+
+    /// The newest plan: the last, in execution order, that no other plan
+    /// names as its parent.
+    pub fn latest_plan(&self) -> Result<Option<&Plan>, BuildError> {
+        let parents: BTreeSet<&str> = self.plans.values().filter_map(|p| p.parent()).collect();
+        let Some(engine) = self.engines().first() else {
+            return Ok(None);
+        };
+        let enabled: BTreeMap<String, ()> = self
+            .changes
+            .values()
+            .filter(|c| c.enabled_for_engine(engine))
+            .map(|c| (c.name().to_string(), ()))
+            .collect();
+        let order = self.graph(engine, &enabled)?.order()?;
+        Ok(order
+            .iter()
+            .rev()
+            .find_map(|node| match node {
+                Node::Plan(name) if !parents.contains(name.as_str()) => Some(name),
+                _ => None,
+            })
+            .map(|name| &self.plans[name]))
+    }
+
+    fn graph<T>(
         &self,
         engine: &DatabaseEngine,
-        changes: &BTreeMap<String, CompiledChange>,
+        changes: &BTreeMap<String, T>,
     ) -> Result<Graph, BuildError> {
         let mut graph = Graph::default();
         for name in changes.keys() {
@@ -840,6 +902,10 @@ impl Graph {
         let (p, c) = (self.index[parent], self.index[child]);
         self.parents[c].insert(p);
         self.children[p].insert(c);
+    }
+
+    fn has_children(&self, node: &Node) -> bool {
+        !self.children[self.index[node]].is_empty()
     }
 
     fn parents(&self, node: &Node) -> Vec<&Node> {
