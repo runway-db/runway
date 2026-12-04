@@ -2,6 +2,12 @@
 name = "runway"
 version = "0.1.0"
 edition = "2024"
+description = "Database migrations ordered by a dependency graph, packaged for any language"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/runway-db/runway"
+readme = "README.md"
+keywords = ["database", "migration", "sql", "postgres", "sqlite"]
+categories = ["database", "command-line-utilities", "development-tools"]
 
 [[bin]]
 name = "runway"
@@ -11,62 +17,82 @@ required-features = ["cli"]
 [lib]
 name = "runway"
 
+# Integration tests need the build and adapter features. Run them with:
+#   cargo test --features full
 [[test]]
-name = "test"
+name = "simple"
 path = "tests/simple.rs"
-required-features = ["build", "generation"]
+required-features = ["build", "rusqlite"]
 
 [[test]]
 name = "plan_locking"
 path = "tests/plan_locking.rs"
-required-features = ["build", "generation"]
+required-features = ["build"]
+
+[[test]]
+name = "plan_loading"
+path = "tests/plan_loading.rs"
+required-features = ["build"]
+
+[[test]]
+name = "plan_dag"
+path = "tests/plan_dag.rs"
+required-features = ["build"]
 
 [[test]]
 name = "change_hashing"
 path = "tests/change_hashing.rs"
-required-features = ["build", "generation"]
+required-features = ["build"]
 
 [[test]]
 name = "multi_engine_locking"
 path = "tests/multi_engine_locking.rs"
-required-features = ["build", "generation"]
+required-features = ["build"]
 
 [[test]]
 name = "exploded_package"
 path = "tests/exploded_package.rs"
-required-features = ["build", "generation"]
+required-features = ["build", "rusqlite"]
+
+[[test]]
+name = "migration_targets"
+path = "tests/migration_targets.rs"
+required-features = ["build", "rusqlite"]
 
 [[test]]
 name = "embedding"
 path = "tests/embedding.rs"
-required-features = ["build", "generation", "rusqlite"]
+required-features = ["build", "rusqlite"]
 
 [features]
 default = ["zip"]
 build = ["generation"]
-cli = ["generation", "clap", "tabled"]
+# The CLI ships with every supported driver, and a bundled SQLite so the binary
+# doesn't depend on the system's libsqlite3.
+cli = ["generation", "dep:clap", "dep:tabled", "dep:env_logger", "rusqlite", "postgres", "bundled-sqlite"]
 full = ["rusqlite", "postgres", "cli", "build"]
-generation = ["daggy", "zip", "sha2", "toml"]
+generation = ["dep:daggy", "zip", "dep:sha2", "dep:toml"]
 rusqlite = ["dep:rusqlite"]
+bundled-sqlite = ["rusqlite", "rusqlite/bundled"]
 postgres = ["dep:postgres"]
 zip = ["dep:zip"]
 
 [dev-dependencies]
 env_logger = "0.11"
-tempdir = "0.3"
+tempfile = "3"
 test-log = "0.2"
 
 [dependencies]
-env_logger = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1" }
 wherror = "2"
+log = "0.4"
 daggy = { version = "0.9", optional = true }
 toml = { version = "0.8", optional = true }
-log = "0"
+sha2 = { version = "0.10", optional = true }
+zip = { version = "7", optional = true }
+rusqlite = { version = "0.38", optional = true }
+postgres = { version = "0.19", optional = true }
 clap = { version = "4.5", features = ["derive", "env"], optional = true }
 tabled = { version = "0.16", optional = true }
-rusqlite = { version = "*", optional = true }
-postgres = { version = "*", optional = true }
-zip = { version = "7", optional = true }
-sha2 = { version = "0.10", optional = true }
+env_logger = { version = "0.11", optional = true }

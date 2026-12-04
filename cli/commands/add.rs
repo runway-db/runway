@@ -50,10 +50,10 @@ impl ExecutableCommand for AddCommand {
 mod tests {
     use super::*;
     use std::fs;
-    use tempdir::TempDir;
+    use tempfile::TempDir;
 
     fn setup_test_project() -> TempDir {
-        let tmp_dir = TempDir::new("runway_add_test").unwrap();
+        let tmp_dir = tempfile::Builder::new().prefix("runway_add_test").tempdir().unwrap();
         let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests")
             .join("fixtures")

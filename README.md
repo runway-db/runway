@@ -31,7 +31,7 @@ Runway scans your `changes/` and `plans/` directories, analyzes the `requires` f
 ## Installation
 
 ```bash
-cargo install --path .
+cargo install --path . --features cli
 ```
 
 ## CLI Usage
@@ -111,6 +111,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 - [Package Format](docs/package-format.md): Technical details of the portable ZIP migration package.
 - [Client Library Guide](docs/client-library-guide.md): Instructions for implementing Runway SDKs in other languages.
+
+## Development
+
+The integration tests need the build and driver features:
+
+```bash
+cargo test --features full
+```
 
 ## License
 

@@ -3,6 +3,14 @@ use common::setup_fixture;
 use runway::{package_migrations, Package};
 use test_log::test;
 
+// `OUT_DIR` is process-global and tests run in parallel threads, so every test
+// that sets it holds this lock until it is done reading it back.
+static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+    ENV_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 #[test]
 fn test_from_bytes() {
     let tmp_dir = setup_fixture("simple");
@@ -33,6 +41,7 @@ fn test_package_project() {
     // Set OUT_DIR
     let out_dir = tmp_dir.path().join("out");
     std::fs::create_dir(&out_dir).unwrap();
+    let _env = env_lock();
     unsafe {
         std::env::set_var("OUT_DIR", &out_dir);
     }
@@ -54,6 +63,7 @@ fn test_package_named_project() {
     // Set OUT_DIR
     let out_dir = tmp_dir.path().join("out_named");
     std::fs::create_dir(&out_dir).unwrap();
+    let _env = env_lock();
     unsafe {
         std::env::set_var("OUT_DIR", &out_dir);
     }
@@ -76,6 +86,7 @@ fn test_package_named_project_with_dash() {
     // Set OUT_DIR
     let out_dir = tmp_dir.path().join("out_dash");
     std::fs::create_dir(&out_dir).unwrap();
+    let _env = env_lock();
     unsafe {
         std::env::set_var("OUT_DIR", &out_dir);
     }
@@ -96,6 +107,7 @@ fn test_package_macro() {
     // Set OUT_DIR
     let out_dir = tmp_dir.path().join("out_macro");
     std::fs::create_dir(&out_dir).unwrap();
+    let _env = env_lock();
     unsafe {
         std::env::set_var("OUT_DIR", &out_dir);
     }
@@ -123,6 +135,7 @@ fn test_package_macro_single_arg() {
     // Set OUT_DIR
     let out_dir = tmp_dir.path().join("out_macro_single");
     std::fs::create_dir_all(out_dir.join("tests/fixtures")).unwrap();
+    let _env = env_lock();
     unsafe {
         std::env::set_var("OUT_DIR", &out_dir);
     }

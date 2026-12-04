@@ -69,11 +69,10 @@ impl ExecutableCommand for InitCommand {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempdir::TempDir;
 
     #[test]
     fn test_init_new_dir() {
-        let tmp_dir = TempDir::new("runway_test").unwrap();
+        let tmp_dir = tempfile::Builder::new().prefix("runway_test").tempdir().unwrap();
         let project_dir = tmp_dir.path().join("my_project");
         let cmd = InitCommand {
             path: Some(project_dir.clone()),
@@ -87,7 +86,7 @@ mod tests {
 
     #[test]
     fn test_init_existing_empty_dir() {
-        let tmp_dir = TempDir::new("runway_test").unwrap();
+        let tmp_dir = tempfile::Builder::new().prefix("runway_test").tempdir().unwrap();
         let project_dir = tmp_dir.path().join("my_project");
         fs::create_dir_all(&project_dir).unwrap();
 
@@ -101,7 +100,7 @@ mod tests {
 
     #[test]
     fn test_init_existing_non_empty_dir() {
-        let tmp_dir = TempDir::new("runway_test").unwrap();
+        let tmp_dir = tempfile::Builder::new().prefix("runway_test").tempdir().unwrap();
         let project_dir = tmp_dir.path().join("my_project");
         fs::create_dir_all(&project_dir).unwrap();
         fs::write(project_dir.join("some_file"), "data").unwrap();

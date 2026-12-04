@@ -54,10 +54,10 @@ impl ExecutableCommand for ListCommand {
 mod tests {
     use super::*;
     use std::fs;
-    use tempdir::TempDir;
+    use tempfile::TempDir;
 
     fn setup_test_project() -> TempDir {
-        let tmp_dir = TempDir::new("runway_list_test").unwrap();
+        let tmp_dir = tempfile::Builder::new().prefix("runway_list_test").tempdir().unwrap();
         let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests")
             .join("fixtures")
@@ -110,7 +110,7 @@ mod tests {
 
     #[test]
     fn test_list_non_existent_project() {
-        let tmp_dir = TempDir::new("runway_list_test_empty").unwrap();
+        let tmp_dir = tempfile::Builder::new().prefix("runway_list_test_empty").tempdir().unwrap();
         let cmd = ListCommand {
             command: ListSubcommand::Change(ListChangeCommand {}),
             format: OutputFormat::List,
