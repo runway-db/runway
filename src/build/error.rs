@@ -1,120 +1,142 @@
-use crate::build::project::graph::ChangeGraphError;
+use super::compile::CompileError;
+use crate::DatabaseEngine;
+use crate::errors::PackageError;
 use std::path::PathBuf;
 use wherror::Error;
 
+/// Errors loading, checking or packaging a project.
 #[derive(Debug, Error)]
 pub enum BuildError {
-    #[error("IO error at {path:?}: {source}")]
+    #[error("can't access {path:?}: {source}")]
     Io {
         path: PathBuf,
         #[source]
         source: std::io::Error,
     },
 
-    #[error("Configuration error in {path:?}: {source}")]
-    Config {
+    #[error("{path:?}: {message}")]
+    Config { path: PathBuf, message: String },
+
+    #[error("invalid {what} name `{name}`: {reason}")]
+    InvalidName {
+        what: &'static str,
+        name: String,
+        reason: &'static str,
+    },
+
+    #[error("{engine}: {source}")]
+    Compile {
+        engine: DatabaseEngine,
+        #[source]
+        source: Box<CompileError>,
+    },
+
+    #[error(
+        "change `{change}` has no deploy script for {engine} (deploy.sql or deploy.{engine}.sql)"
+    )]
+    MissingDeployScript {
+        change: String,
+        engine: DatabaseEngine,
+    },
+
+    #[error("`{from}` requires `{requirement}`, which doesn't exist")]
+    MissingRequirement { from: String, requirement: String },
+
+    #[error("`{from}` requires `{requirement}`, which is disabled for {engine}")]
+    RequirementDisabled {
+        from: String,
+        requirement: String,
+        engine: DatabaseEngine,
+    },
+
+    #[error(
+        "`{from}` requires `{requirement}` from package `{package}`, which isn't listed under \
+         [dependencies] in runway.toml"
+    )]
+    UndeclaredDependency {
+        from: String,
+        requirement: String,
+        package: String,
+    },
+
+    #[error("dependency `{package}` ({engine}) has no {kind} `{name}`, which `{from}` requires")]
+    DependencyRequirementMissing {
+        package: String,
+        engine: DatabaseEngine,
+        kind: &'static str,
+        name: String,
+        from: String,
+    },
+
+    #[error("dependency `{package}` at {path:?}: {message}")]
+    Dependency {
+        package: String,
         path: PathBuf,
-        #[source]
-        source: DescriptorError,
+        message: String,
     },
 
-    #[error("Error in change '{name}': {source}")]
-    Change {
-        name: String,
-        #[source]
-        source: ChangeError,
-    },
+    #[error("dependency cycle involving {0}")]
+    Cycle(String),
 
-    #[error("Error in plan '{name}': {source}")]
-    Plan {
-        name: String,
-        #[source]
-        source: PlanError,
-    },
+    #[error("plan `{plan}`: {message}")]
+    Plan { plan: String, message: String },
 
-    #[error("Dependency graph error: {0}")]
-    Graph(#[from] ChangeGraphError),
-
-    #[error("Script error: {0}")]
-    Script(#[from] ScriptError),
-
-    #[error("Packaging error: {0}")]
-    Package(String),
-
-    #[error("{0}")]
-    Other(String),
-}
-
-#[derive(Debug, Error)]
-pub enum ChangeError {
-    #[error("Failed to load descriptor: {source}")]
-    Descriptor {
-        #[source]
-        source: DescriptorError,
-    },
-
-    #[error("Unexpected error: {0}")]
-    Unexpected(String),
-}
-
-#[derive(Debug, Error)]
-pub enum PlanError {
-    #[error("Failed to load descriptor: {source}")]
-    Descriptor {
-        #[source]
-        source: DescriptorError,
-    },
-
-    #[error("Failed to load lock: {source}")]
-    Lock {
-        #[source]
-        source: DescriptorError,
-    },
-
-    #[error("Lock mismatch for {target} in engine {engine}: expected {expected}, found {found}")]
+    #[error("plan `{plan}` is locked, but on {engine} {message}")]
     LockMismatch {
-        target: String,
-        engine: crate::DatabaseEngine,
-        expected: String,
-        found: String,
+        plan: String,
+        engine: DatabaseEngine,
+        message: String,
     },
 
-    #[error("Unexpected error: {0}")]
-    Unexpected(String),
+    #[error("can't build a release package: {0}")]
+    NotReleasable(String),
+
+    #[error("package {path:?} is out of date:\n{changes}")]
+    OutOfDate { path: PathBuf, changes: String },
+
+    #[error("writing package {path:?}: {message}")]
+    Write { path: PathBuf, message: String },
+
+    #[error(transparent)]
+    Package(#[from] PackageError),
 }
 
-#[derive(Debug, Error)]
-pub enum ScriptError {
-    #[error("Missing deploy script at {path:?}")]
-    MissingDeployScript { path: PathBuf },
-
-    #[error("Failed to read script at {path:?}: {source}")]
-    ReadFailed {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-}
-
-#[derive(Debug, Error)]
-pub enum DescriptorError {
-    #[error("IO error: {0}")]
-    Io(#[from] std::io::Error),
-    #[error("UTF-8 decoding error: {0}")]
-    Utf8(#[from] std::string::FromUtf8Error),
-    #[error("TOML deserialization error: {0}")]
-    TomlDe(#[from] toml::de::Error),
-    #[error("TOML serialization error: {0}")]
-    TomlSer(#[from] toml::ser::Error),
-    #[error("no engines are listed; add e.g. `engines = [\"postgres\"]`")]
-    NoEngines,
-}
-
-impl From<std::io::Error> for BuildError {
-    fn from(source: std::io::Error) -> Self {
+impl BuildError {
+    pub(crate) fn io(path: impl Into<PathBuf>, source: std::io::Error) -> Self {
         Self::Io {
-            path: PathBuf::new(), // We don't have the path here, but this is a fallback
+            path: path.into(),
             source,
         }
     }
+
+    pub(crate) fn plan(plan: &str, message: impl Into<String>) -> Self {
+        Self::Plan {
+            plan: plan.to_string(),
+            message: message.into(),
+        }
+    }
+}
+
+/// Check a change, plan or package name.
+pub(crate) fn validate_name(what: &'static str, name: &str) -> Result<(), BuildError> {
+    let invalid = |reason| {
+        Err(BuildError::InvalidName {
+            what,
+            name: name.to_string(),
+            reason,
+        })
+    };
+    let Some(first) = name.chars().next() else {
+        return invalid("it's empty");
+    };
+    if !(first.is_ascii_alphanumeric() || first == '_') {
+        return invalid("it must start with a letter, digit or `_`");
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    {
+        return invalid("only letters, digits, `_`, `-` and `.` are allowed");
+    }
+    Ok(())
 }

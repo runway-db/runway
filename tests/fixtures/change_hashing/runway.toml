@@ -1,1 +1,2 @@
+name = "change-hashing"
 engines = ["postgres"]

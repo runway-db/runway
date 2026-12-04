@@ -1,19 +1,21 @@
-mod scripts;
+//! Changes: `changes/<name>/` with `change.toml` and SQL scripts.
 
+use super::error::{BuildError, validate_name};
 use crate::DatabaseEngine;
-use crate::build::{ChangeError, DescriptorError, ScriptError};
-pub use scripts::ScriptCollection;
 use serde::Deserialize;
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
 
 fn yes() -> bool {
     true
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq)]
+fn one() -> u32 {
+    1
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
 struct EngineConfig {
     #[serde(default = "yes")]
     enabled: bool,
@@ -21,177 +23,185 @@ struct EngineConfig {
     requires: Vec<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Eq, Hash, PartialEq)]
+/// `change.toml`.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ChangeDescriptor {
     #[serde(default)]
     description: String,
+    #[serde(default = "one")]
+    revision: u32,
     #[serde(default)]
     requires: Vec<String>,
-    #[serde(default)]
-    reworks: Option<String>,
     #[serde(default)]
     engine: BTreeMap<DatabaseEngine, EngineConfig>,
 }
 
-impl ChangeDescriptor {
-    pub(crate) fn load(path: impl AsRef<Path>) -> Result<Self, DescriptorError> {
-        let descriptor_path = path.as_ref().join("change.toml");
-        let bytes = fs::read(&descriptor_path)?;
-        let descriptor_data = String::from_utf8(bytes)?;
+/// What a `requires` entry points at.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum Requirement {
+    /// `name`: a change in this project.
+    Change(String),
+    /// `@name`: a plan in this project.
+    Plan(String),
+    /// `package:name`: a change in a dependency (any revision).
+    ExternalChange { package: String, name: String },
+    /// `@package:name`: a plan in a dependency.
+    ExternalPlan { package: String, name: String },
+}
 
-        Ok(toml::from_str::<Self>(&descriptor_data)?)
+impl Requirement {
+    pub fn parse(text: &str) -> Result<Self, BuildError> {
+        let (is_plan, rest) = match text.strip_prefix('@') {
+            Some(rest) => (true, rest),
+            None => (false, text),
+        };
+        let requirement = match rest.split_once(':') {
+            Some((package, name)) => {
+                validate_name("package", package)?;
+                validate_name(if is_plan { "plan" } else { "change" }, name)?;
+                let (package, name) = (package.to_string(), name.to_string());
+                if is_plan {
+                    Self::ExternalPlan { package, name }
+                } else {
+                    Self::ExternalChange { package, name }
+                }
+            }
+            None => {
+                validate_name(if is_plan { "plan" } else { "change" }, rest)?;
+                if is_plan {
+                    Self::Plan(rest.to_string())
+                } else {
+                    Self::Change(rest.to_string())
+                }
+            }
+        };
+        Ok(requirement)
+    }
+
+    /// The dependency package this points into, if any.
+    pub fn package(&self) -> Option<&str> {
+        match self {
+            Self::ExternalChange { package, .. } | Self::ExternalPlan { package, .. } => {
+                Some(package)
+            }
+            _ => None,
+        }
     }
 }
 
-#[derive(Debug)]
-pub(crate) struct ChangeInner {
-    pub(crate) name: String,
-    pub(crate) descriptor: ChangeDescriptor,
-    pub(crate) path: PathBuf,
-    pub(crate) hashes: RwLock<HashMap<DatabaseEngine, String>>,
+impl std::fmt::Display for Requirement {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Change(name) => write!(f, "{name}"),
+            Self::Plan(name) => write!(f, "@{name}"),
+            Self::ExternalChange { package, name } => write!(f, "{package}:{name}"),
+            Self::ExternalPlan { package, name } => write!(f, "@{package}:{name}"),
+        }
+    }
 }
 
+/// A change as written in the project.
 #[derive(Clone, Debug)]
 pub struct Change {
-    inner: Arc<ChangeInner>,
-    #[allow(dead_code)]
-    state: Arc<super::project::ProjectState>,
-}
-
-impl PartialEq for Change {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.inner, &other.inner)
-    }
-}
-
-impl Eq for Change {}
-
-impl std::hash::Hash for Change {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.inner.name.hash(state);
-    }
+    name: String,
+    dir: PathBuf,
+    descriptor: ChangeDescriptor,
 }
 
 impl Change {
-    pub(crate) fn load(
-        path: impl AsRef<Path>,
-        _state: Arc<super::project::ProjectState>,
-    ) -> Result<Arc<ChangeInner>, ChangeError> {
-        let path = path.as_ref().to_path_buf();
-        let descriptor =
-            ChangeDescriptor::load(&path).map_err(|source| ChangeError::Descriptor { source })?;
-
-        let name = path
+    pub(crate) fn load(dir: &Path) -> Result<Self, BuildError> {
+        let name = dir
             .file_name()
-            .ok_or_else(|| {
-                ChangeError::Unexpected(format!(
-                    "could not determine file name for path {:?}",
-                    path
-                ))
-            })?
-            .to_string_lossy()
-            .into();
-
-        Ok(Arc::new(ChangeInner {
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        validate_name("change", &name)?;
+        let path = dir.join("change.toml");
+        let text = std::fs::read_to_string(&path).map_err(|e| BuildError::io(&path, e))?;
+        let descriptor: ChangeDescriptor =
+            toml::from_str(&text).map_err(|e| BuildError::Config {
+                path: path.clone(),
+                message: e.message().to_string(),
+            })?;
+        if descriptor.revision == 0 {
+            return Err(BuildError::Config {
+                path,
+                message: "revision starts at 1".to_string(),
+            });
+        }
+        let change = Self {
             name,
+            dir: dir.to_path_buf(),
             descriptor,
-            path,
-            hashes: RwLock::new(HashMap::new()),
-        }))
+        };
+        // Parse requirements now, so typos surface on load.
+        for engine in [
+            DatabaseEngine::Postgres,
+            DatabaseEngine::Sqlite,
+            DatabaseEngine::MySQL,
+            DatabaseEngine::MSSQL,
+        ] {
+            change.requires_for_engine(&engine)?;
+        }
+        Ok(change)
     }
 
-    pub(crate) fn new(inner: Arc<ChangeInner>, state: Arc<super::project::ProjectState>) -> Self {
-        Self { inner, state }
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
-    pub fn path(&self) -> &PathBuf {
-        &self.inner.path
+    pub fn revision(&self) -> u32 {
+        self.descriptor.revision
     }
 
-    pub fn requires(&self) -> Vec<String> {
-        let mut result = self.inner.descriptor.requires.clone();
-        result.sort();
-        result
+    pub fn dir(&self) -> &Path {
+        &self.dir
     }
 
-    pub fn reworks(&self) -> Option<&String> {
-        self.inner.descriptor.reworks.as_ref()
+    pub fn description(&self) -> &str {
+        &self.descriptor.description
     }
 
     pub fn enabled_for_engine(&self, engine: &DatabaseEngine) -> bool {
-        self.inner
-            .descriptor
+        self.descriptor
             .engine
             .get(engine)
-            .is_none_or(|x| x.enabled)
+            .is_none_or(|config| config.enabled)
     }
 
-    pub fn requires_for_engine(&self, engine: &DatabaseEngine) -> Vec<String> {
-        let shared_requirements = self.inner.descriptor.requires.clone().into_iter();
-        let engine_requirements = self
-            .inner
-            .descriptor
-            .engine
-            .get(engine)
-            .map(|x| x.requires.clone())
-            .unwrap_or_default()
-            .into_iter();
-
-        let mut result: HashSet<String> =
-            HashSet::with_capacity(shared_requirements.len() + engine_requirements.len());
-        result.extend(shared_requirements);
-        result.extend(engine_requirements);
-        let mut result = result.into_iter().collect::<Vec<_>>();
-        result.sort();
-        result
-    }
-
-    pub fn scripts_for_engine(
+    /// Shared and engine-specific requirements, sorted and de-duplicated.
+    pub fn requires_for_engine(
         &self,
         engine: &DatabaseEngine,
-    ) -> Result<ScriptCollection, ScriptError> {
-        ScriptCollection::load_for_engine(&self.inner.path, engine)
+    ) -> Result<Vec<Requirement>, BuildError> {
+        let engine_specific = self
+            .descriptor
+            .engine
+            .get(engine)
+            .map(|c| c.requires.as_slice())
+            .unwrap_or_default();
+        let parsed = self
+            .descriptor
+            .requires
+            .iter()
+            .chain(engine_specific)
+            .map(|r| Requirement::parse(r.trim()))
+            .collect::<Result<BTreeSet<_>, _>>()
+            .map_err(|e| BuildError::Config {
+                path: self.dir.join("change.toml"),
+                message: e.to_string(),
+            })?;
+        Ok(parsed.into_iter().collect())
     }
 
-    pub fn name(&self) -> &String {
-        &self.inner.name
-    }
-
-    pub fn description(&self) -> &String {
-        &self.inner.descriptor.description
-    }
-
-    pub fn hash(&self, engine: &DatabaseEngine) -> Result<String, ScriptError> {
-        use sha2::{Digest, Sha256};
-
-        if let Some(hash) = self.inner.hashes.read().expect("Lock poisoned").get(engine) {
-            return Ok(hash.clone());
-        }
-
-        let scripts = self.scripts_for_engine(engine)?;
-        let requirements = self.requires_for_engine(engine);
-
-        let hash = {
-            let mut hasher = Sha256::new();
-            hasher.update(self.name());
-            for requirement in requirements {
-                hasher.update(requirement);
-            }
-            if let Some(reworks) = self.reworks() {
-                hasher.update(reworks);
-            }
-            hasher.update(scripts.deploy());
-            hasher.update(scripts.revert().map(|x: &String| x.as_str()).unwrap_or(""));
-            hasher.update(scripts.verify().map(|x: &String| x.as_str()).unwrap_or(""));
-            format!("{:x}", hasher.finalize())
-        };
-
-        self.inner
-            .hashes
-            .write()
-            .expect("Lock poisoned")
-            .insert(engine.clone(), hash.clone());
-
-        Ok(hash)
+    /// The script file for an engine: `<kind>.<engine>.sql`, else `<kind>.sql`.
+    pub fn script_path(&self, kind: &str, engine: &DatabaseEngine) -> Option<PathBuf> {
+        [
+            format!("{kind}.{}.sql", engine.as_str()),
+            format!("{kind}.sql"),
+        ]
+        .into_iter()
+        .map(|file| self.dir.join(file))
+        .find(|path| path.is_file())
     }
 }

@@ -13,11 +13,36 @@ pub(crate) struct InitCommand {
     /// Database engines the project targets (repeat or comma-separate, e.g. `-e postgres,sqlite`)
     #[arg(short, long = "engine", required = true, value_delimiter = ',')]
     engines: Vec<DatabaseEngine>,
+
+    /// The project's name, which identifies its changes in history and in
+    /// other projects' `requires` (defaults to the directory name)
+    #[arg(short, long)]
+    name: Option<String>,
 }
 
 impl ExecutableCommand for InitCommand {
     fn run(&self) -> u8 {
         let target_path = self.path.clone().unwrap_or_else(|| PathBuf::from("."));
+        let name = match &self.name {
+            Some(name) => name.clone(),
+            None => {
+                let absolute = std::path::absolute(&target_path).unwrap_or(target_path.clone());
+                absolute
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            }
+        };
+        let valid = !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+        if !valid {
+            eprintln!(
+                "Error: `{name}` isn't a valid project name (letters, digits, `_`, `-`, `.`); pass --name"
+            );
+            return 1;
+        }
 
         if target_path.exists() {
             if !target_path.is_dir() {
@@ -51,8 +76,17 @@ impl ExecutableCommand for InitCommand {
         let changes_dir = target_path.join("changes");
         let plans_dir = target_path.join("plans");
 
-        if let Err(e) = fs::write(&runway_toml, render_config(&self.engines)) {
+        if let Err(e) = fs::write(&runway_toml, render_config(&name, &self.engines)) {
             eprintln!("Error creating runway.toml: {}", e);
+            return 1;
+        }
+
+        // Scripts are hashed with LF line endings; keep checkouts consistent.
+        if let Err(e) = fs::write(
+            target_path.join(".gitattributes"),
+            "changes/** text eol=lf\nplans/** text eol=lf\n",
+        ) {
+            eprintln!("Error creating .gitattributes: {}", e);
             return 1;
         }
 
@@ -71,12 +105,12 @@ impl ExecutableCommand for InitCommand {
     }
 }
 
-fn render_config(engines: &[DatabaseEngine]) -> String {
+fn render_config(name: &str, engines: &[DatabaseEngine]) -> String {
     let mut names: Vec<&str> = engines.iter().map(|e| e.as_str()).collect();
     names.sort_unstable();
     names.dedup();
     let quoted: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
-    format!("engines = [{}]\n", quoted.join(", "))
+    format!("name = \"{name}\"\nengines = [{}]\n", quoted.join(", "))
 }
 
 #[cfg(test)]
@@ -97,12 +131,13 @@ mod tests {
                 DatabaseEngine::Postgres,
                 DatabaseEngine::Sqlite,
             ],
+            name: None,
         };
 
         assert_eq!(cmd.run(), 0);
         assert_eq!(
             fs::read_to_string(project_dir.join("runway.toml")).unwrap(),
-            "engines = [\"postgres\", \"sqlite\"]\n"
+            "name = \"my_project\"\nengines = [\"postgres\", \"sqlite\"]\n"
         );
         assert!(project_dir.join("changes").is_dir());
         assert!(project_dir.join("plans").is_dir());
@@ -124,6 +159,7 @@ mod tests {
                 DatabaseEngine::Postgres,
                 DatabaseEngine::Sqlite,
             ],
+            name: None,
         };
 
         assert_eq!(cmd.run(), 0);
@@ -147,6 +183,7 @@ mod tests {
                 DatabaseEngine::Postgres,
                 DatabaseEngine::Sqlite,
             ],
+            name: None,
         };
 
         assert_eq!(cmd.run(), 1);

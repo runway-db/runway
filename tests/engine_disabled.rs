@@ -1,6 +1,7 @@
 //! Changes disabled for an engine (`[engine.X] enabled = false`) must not
 //! appear in that engine's graph, package or plan locks.
 
+use runway::package::format::SequenceEntry;
 use runway::{DatabaseEngine, Package, load_project, package_migrations};
 use std::fs;
 use std::path::Path;
@@ -20,7 +21,7 @@ fn project_with_pg_only_change() -> tempfile::TempDir {
     write(
         root,
         "runway.toml",
-        "engines = [\"postgres\", \"sqlite\"]\n",
+        "name = \"app\"\nengines = [\"postgres\", \"sqlite\"]\n",
     );
     write(root, "changes/create_users/change.toml", "");
     write(
@@ -48,10 +49,11 @@ fn project_with_pg_only_change() -> tempfile::TempDir {
 
 fn names(project: &runway::build::Project, engine: DatabaseEngine) -> Vec<String> {
     project
-        .changes_for_engine(&engine)
+        .build(&engine)
         .unwrap()
+        .sequence
         .iter()
-        .map(|n| n.name().clone())
+        .map(|n| n.name().to_string())
         .collect()
 }
 
@@ -76,22 +78,28 @@ fn project_with_disabled_change_packages_for_every_engine() {
     let out = dir.path().join("out.zip");
     package_migrations(dir.path(), &out, false).unwrap();
 
-    let mut package = Package::load(&out).unwrap();
-    let sqlite = package.engine_metadata(&DatabaseEngine::Sqlite).unwrap();
-    assert!(!sqlite.sequence().iter().any(|s| s == "pg_only"));
-    let postgres = package.engine_metadata(&DatabaseEngine::Postgres).unwrap();
-    assert!(postgres.sequence().iter().any(|s| s == "pg_only"));
+    let package = Package::load(&out).unwrap();
+    let has = |engine| {
+        package
+            .engine(&engine)
+            .unwrap()
+            .metadata
+            .sequence
+            .iter()
+            .any(|s: &SequenceEntry| s.name() == "pg_only")
+    };
+    assert!(!has(DatabaseEngine::Sqlite));
+    assert!(has(DatabaseEngine::Postgres));
 }
 
 #[test]
 fn locking_a_plan_skips_targets_disabled_for_an_engine() {
     let dir = project_with_pg_only_change();
     let mut project = load_project(dir.path()).unwrap();
-    project.lock_plan("v1").unwrap();
-
-    let lock = project.get_plan("v1").unwrap().lock().unwrap();
-    assert!(lock.engines[&DatabaseEngine::Postgres].contains_key("pg_only"));
-    assert!(!lock.engines[&DatabaseEngine::Sqlite].contains_key("pg_only"));
+    let lock = project.lock_plan("v1").unwrap();
+    let locked = |engine| lock.engines[&engine].iter().any(|e| e.name == "pg_only");
+    assert!(locked(DatabaseEngine::Postgres));
+    assert!(!locked(DatabaseEngine::Sqlite));
 
     // The locked project must still package (lock integrity is verified).
     package_migrations(dir.path(), dir.path().join("out.zip"), false).unwrap();
@@ -109,7 +117,7 @@ fn enabled_change_requiring_a_disabled_change_is_an_error() {
     let project = load_project(dir.path()).unwrap();
 
     let err = project
-        .changes_for_engine(&DatabaseEngine::Sqlite)
+        .build(&DatabaseEngine::Sqlite)
         .unwrap_err()
         .to_string();
     assert!(err.contains("disabled"), "unexpected error: {err}");

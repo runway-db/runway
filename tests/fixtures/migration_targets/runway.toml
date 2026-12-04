@@ -1,3 +1,4 @@
+name = "migration-targets"
 engines = [
     "postgres",
     "sqlite"

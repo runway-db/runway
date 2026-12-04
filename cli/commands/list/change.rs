@@ -17,8 +17,7 @@ struct ChangeRow {
 
 impl ListChangeCommand {
     pub fn run(&self, project: &Project, format: &OutputFormat) -> u8 {
-        let mut changes = project.all_changes();
-        changes.sort_by(|a, b| a.name().cmp(b.name()));
+        let changes: Vec<_> = project.changes().collect();
 
         match format {
             OutputFormat::List => {
@@ -30,8 +29,8 @@ impl ListChangeCommand {
                 let rows: Vec<_> = changes
                     .iter()
                     .map(|c| ChangeRow {
-                        name: c.name().clone(),
-                        description: c.description().clone(),
+                        name: c.name().to_string(),
+                        description: c.description().to_string(),
                     })
                     .collect();
                 println!("{}", serde_json::to_string_pretty(&rows).unwrap());
@@ -40,8 +39,8 @@ impl ListChangeCommand {
                 let rows: Vec<_> = changes
                     .iter()
                     .map(|c| ChangeRow {
-                        name: c.name().clone(),
-                        description: c.description().clone(),
+                        name: c.name().to_string(),
+                        description: c.description().to_string(),
                     })
                     .collect();
                 println!("{}", tabled::Table::new(rows));

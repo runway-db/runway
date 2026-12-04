@@ -1,222 +1,246 @@
-use crate::DatabaseEngine;
-use crate::errors::PackageError;
-use crate::package::metadata::{ChangeMetadata, EngineMetadata, PackageMetadata};
-use std::fs::File;
-use std::io::{Read, Seek};
-use std::path::{Path, PathBuf};
-use zip::ZipArchive;
+//! Reading format 2 packages, exploded (a directory) or zipped.
 
-pub mod metadata;
+pub mod format;
 
 #[cfg(feature = "generation")]
 pub(crate) mod writer;
 
-#[cfg(feature = "generation")]
-pub(crate) use writer::{
-    DirectoryWriterBackend, PackageWriter, PackageWriterBackend, ZipWriterBackend,
+use crate::DatabaseEngine;
+use crate::errors::PackageError;
+use format::{
+    ChangeManifest, EngineMetadata, FORMAT_VERSION, PackageManifest, PlanManifest, Script,
+    SequenceEntry,
 };
+use std::collections::BTreeMap;
+use std::io::{Read, Seek};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
-pub(crate) trait PackageBackend {
-    fn read_file(&mut self, path: &str) -> Result<String, PackageError>;
-    fn read_file_optional(&mut self, path: &str) -> Result<Option<String>, PackageError>;
+/// Raw file access inside a package.
+trait Files: Send + Sync {
+    /// The file's bytes, or `None` if it doesn't exist.
+    fn read(&self, path: &str) -> Result<Option<Vec<u8>>, PackageError>;
 }
 
-struct ZipBackend<R: Read + Seek> {
-    archive: ZipArchive<R>,
-}
-
-impl<R: Read + Seek> PackageBackend for ZipBackend<R> {
-    fn read_file(&mut self, path: &str) -> Result<String, PackageError> {
-        let mut file = self.archive.by_name(path).map_err(|e| match e {
-            zip::result::ZipError::FileNotFound => PackageError::MissingFile(path.to_string()),
-            _ => PackageError::Zip(e),
-        })?;
-        let mut contents = String::new();
-        file.read_to_string(&mut contents)
-            .map_err(|e| PackageError::Io {
-                path: PathBuf::from(path),
-                source: e,
-            })?;
-        Ok(contents)
-    }
-
-    fn read_file_optional(&mut self, path: &str) -> Result<Option<String>, PackageError> {
-        match self.archive.by_name(path) {
-            Ok(mut file) => {
-                let mut contents = String::new();
-                file.read_to_string(&mut contents)
-                    .map_err(|e| PackageError::Io {
-                        path: PathBuf::from(path),
-                        source: e,
-                    })?;
-                Ok(Some(contents))
-            }
-            Err(zip::result::ZipError::FileNotFound) => Ok(None),
-            Err(e) => Err(PackageError::Zip(e)),
-        }
-    }
-}
-
-struct DirectoryBackend {
+struct DirFiles {
     root: PathBuf,
 }
 
-impl PackageBackend for DirectoryBackend {
-    fn read_file(&mut self, path: &str) -> Result<String, PackageError> {
-        let full_path = self.root.join(path);
-        std::fs::read_to_string(&full_path).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                PackageError::MissingFile(path.to_string())
-            } else {
-                PackageError::Io {
-                    path: full_path,
-                    source: e,
-                }
-            }
-        })
-    }
-
-    fn read_file_optional(&mut self, path: &str) -> Result<Option<String>, PackageError> {
-        let full_path = self.root.join(path);
-        match std::fs::read_to_string(&full_path) {
-            Ok(contents) => Ok(Some(contents)),
+impl Files for DirFiles {
+    fn read(&self, path: &str) -> Result<Option<Vec<u8>>, PackageError> {
+        let full = self.root.join(path);
+        match std::fs::read(&full) {
+            Ok(bytes) => Ok(Some(bytes)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(PackageError::Io {
-                path: full_path,
-                source: e,
-            }),
+            Err(source) => Err(PackageError::Io { path: full, source }),
         }
     }
 }
 
+trait ReadSeek: Read + Seek + Send {}
+impl<T: Read + Seek + Send> ReadSeek for T {}
+
+struct ZipFiles {
+    archive: Mutex<zip::ZipArchive<Box<dyn ReadSeek>>>,
+}
+
+impl Files for ZipFiles {
+    fn read(&self, path: &str) -> Result<Option<Vec<u8>>, PackageError> {
+        let mut archive = self.archive.lock().unwrap_or_else(|e| e.into_inner());
+        let mut file = match archive.by_name(path) {
+            Ok(file) => file,
+            Err(zip::result::ZipError::FileNotFound) => return Ok(None),
+            Err(e) => return Err(PackageError::Zip(e)),
+        };
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)
+            .map_err(|source| PackageError::Io {
+                path: PathBuf::from(path),
+                source,
+            })?;
+        Ok(Some(bytes))
+    }
+}
+
+/// A change as packaged for one engine.
+#[derive(Clone, Debug)]
+pub struct PackagedChange {
+    pub manifest: ChangeManifest,
+    pub deploy: Script,
+    pub revert: Option<Script>,
+    pub verify: Option<Script>,
+}
+
+/// Everything a package contains for one engine.
+#[derive(Clone, Debug, Default)]
+pub struct EnginePackage {
+    pub metadata: EngineMetadata,
+    /// Keyed by `(name, revision)`.
+    pub changes: BTreeMap<(String, u32), PackagedChange>,
+    pub plans: BTreeMap<String, PlanManifest>,
+}
+
+impl EnginePackage {
+    pub fn change(&self, name: &str, revision: u32) -> Option<&PackagedChange> {
+        self.changes.get(&(name.to_string(), revision))
+    }
+
+    /// Whether the sequence contains a change with this name (any revision).
+    pub fn has_change(&self, name: &str) -> bool {
+        self.changes.keys().any(|(n, _)| n == name)
+    }
+}
+
+/// A loaded package.
 pub struct Package {
-    metadata: PackageMetadata,
-    backend: Box<dyn PackageBackend>,
+    manifest: PackageManifest,
+    engines: BTreeMap<DatabaseEngine, EnginePackage>,
+    files: Box<dyn Files>,
+}
+
+impl std::fmt::Debug for Package {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Package")
+            .field("manifest", &self.manifest)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Package {
+    /// Load a package from a directory (exploded) or a zip file.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, PackageError> {
         let path = path.as_ref();
-        let backend: Box<dyn PackageBackend> = if path.is_dir() {
-            Box::new(DirectoryBackend {
+        if path.is_dir() {
+            return Self::from_files(Box::new(DirFiles {
                 root: path.to_path_buf(),
-            })
-        } else {
-            let file = File::open(path).map_err(|e| PackageError::Io {
-                path: path.to_path_buf(),
-                source: e,
-            })?;
-
-            let archive = ZipArchive::new(file)?;
-            Box::new(ZipBackend { archive })
-        };
-
-        Self::load_from_backend(backend)
+            }));
+        }
+        let file = std::fs::File::open(path).map_err(|source| PackageError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        Self::from_reader(Box::new(std::io::BufReader::new(file)))
     }
 
-    pub fn from_bytes(bytes: &'static [u8]) -> Result<Self, PackageError> {
-        let cursor = std::io::Cursor::new(bytes);
-        let archive = ZipArchive::new(cursor)?;
-        let backend = Box::new(ZipBackend { archive });
-
-        Self::load_from_backend(backend)
+    /// Load a zipped package from memory, e.g. from `include_bytes!`.
+    pub fn from_bytes(bytes: impl AsRef<[u8]>) -> Result<Self, PackageError> {
+        Self::from_reader(Box::new(std::io::Cursor::new(bytes.as_ref().to_vec())))
     }
 
-    fn load_from_backend(mut backend: Box<dyn PackageBackend>) -> Result<Self, PackageError> {
-        let metadata_contents = backend.read_file("package.json")?;
-        let metadata = serde_json::from_str(&metadata_contents)?;
+    fn from_reader(reader: Box<dyn ReadSeek>) -> Result<Self, PackageError> {
+        let archive = zip::ZipArchive::new(reader)?;
+        Self::from_files(Box::new(ZipFiles {
+            archive: Mutex::new(archive),
+        }))
+    }
 
-        Ok(Self { metadata, backend })
+    fn from_files(files: Box<dyn Files>) -> Result<Self, PackageError> {
+        let manifest: PackageManifest = read_json(&*files, "package.json")?;
+        if manifest.format != FORMAT_VERSION {
+            return Err(PackageError::UnsupportedFormat(manifest.format));
+        }
+
+        let mut engines = BTreeMap::new();
+        for engine in &manifest.engines {
+            let base = format!("engines/{}", engine.as_str());
+            let metadata: EngineMetadata = read_json(&*files, &format!("{base}/metadata.json"))?;
+            let mut package = EnginePackage::default();
+            for entry in &metadata.sequence {
+                let dir = format!("{base}/{}", entry.dir());
+                match entry {
+                    SequenceEntry::Change { name, revision, .. } => {
+                        let manifest: ChangeManifest =
+                            read_json(&*files, &format!("{dir}/change.json"))?;
+                        let change = PackagedChange {
+                            manifest,
+                            deploy: read_script(&*files, &format!("{dir}/deploy.json"))?
+                                .ok_or_else(|| {
+                                    PackageError::MissingFile(format!("{dir}/deploy.json"))
+                                })?,
+                            revert: read_script(&*files, &format!("{dir}/revert.json"))?,
+                            verify: read_script(&*files, &format!("{dir}/verify.json"))?,
+                        };
+                        package.changes.insert((name.clone(), *revision), change);
+                    }
+                    SequenceEntry::Plan { name, .. } => {
+                        let plan: PlanManifest = read_json(&*files, &format!("{dir}/plan.json"))?;
+                        package.plans.insert(name.clone(), plan);
+                    }
+                }
+            }
+            package.metadata = metadata;
+            engines.insert(engine.clone(), package);
+        }
+
+        Ok(Self {
+            manifest,
+            engines,
+            files,
+        })
+    }
+
+    pub fn manifest(&self) -> &PackageManifest {
+        &self.manifest
+    }
+
+    pub fn name(&self) -> &str {
+        &self.manifest.name
     }
 
     pub fn engines(&self) -> &[DatabaseEngine] {
-        self.metadata.engines()
+        &self.manifest.engines
     }
 
-    pub fn engine_metadata(
-        &mut self,
-        engine: &DatabaseEngine,
-    ) -> Result<EngineMetadata, PackageError> {
-        let path = format!("engines/{}/metadata.json", engine.as_str());
-        let contents = self.backend.read_file(&path)?;
-        Ok(serde_json::from_str(&contents)?)
+    /// This package's contents for one engine, if it was built for it.
+    pub fn engine(&self, engine: &DatabaseEngine) -> Option<&EnginePackage> {
+        self.engines.get(engine)
     }
 
-    pub fn change_metadata(
-        &mut self,
+    /// Read a data file of a change, e.g. a CSV referenced by a copy step.
+    pub fn read_change_file(
+        &self,
         engine: &DatabaseEngine,
-        change_name: &str,
-    ) -> Result<ChangeMetadata, PackageError> {
-        let path = format!("engines/{}/{}/metadata.json", engine.as_str(), change_name);
-        let contents = self.backend.read_file(&path)?;
-        Ok(serde_json::from_str(&contents)?)
-    }
-
-    pub fn deploy_script(
-        &mut self,
-        engine: &DatabaseEngine,
-        change_name: &str,
-    ) -> Result<String, PackageError> {
-        let path = format!("engines/{}/{}/deploy.sql", engine.as_str(), change_name);
-        self.backend.read_file(&path)
-    }
-
-    pub fn revert_script(
-        &mut self,
-        engine: &DatabaseEngine,
-        change_name: &str,
-    ) -> Result<Option<String>, PackageError> {
-        let path = format!("engines/{}/{}/revert.sql", engine.as_str(), change_name);
-        self.backend.read_file_optional(&path)
-    }
-
-    pub fn verify_script(
-        &mut self,
-        engine: &DatabaseEngine,
-        change_name: &str,
-    ) -> Result<Option<String>, PackageError> {
-        let path = format!("engines/{}/{}/verify.sql", engine.as_str(), change_name);
-        self.backend.read_file_optional(&path)
+        name: &str,
+        revision: u32,
+        file: &str,
+    ) -> Result<Vec<u8>, PackageError> {
+        let path = format!(
+            "engines/{}/{}/{file}",
+            engine.as_str(),
+            format::change_dir(name, revision)
+        );
+        self.files
+            .read(&path)?
+            .ok_or(PackageError::MissingFile(path))
     }
 }
 
-impl crate::migrator::MigrationSource for Package {
-    fn engine_metadata(
-        &mut self,
-        engine: &DatabaseEngine,
-    ) -> Result<EngineMetadata, Box<dyn std::error::Error>> {
-        Ok(self.engine_metadata(engine)?)
-    }
+fn read_json<T: serde::de::DeserializeOwned>(
+    files: &dyn Files,
+    path: &str,
+) -> Result<T, PackageError> {
+    let bytes = files
+        .read(path)?
+        .ok_or_else(|| PackageError::MissingFile(path.to_string()))?;
+    serde_json::from_slice(&bytes).map_err(|source| PackageError::Json {
+        path: path.to_string(),
+        source,
+    })
+}
 
-    fn change_metadata(
-        &mut self,
-        engine: &DatabaseEngine,
-        change_name: &str,
-    ) -> Result<ChangeMetadata, Box<dyn std::error::Error>> {
-        Ok(self.change_metadata(engine, change_name)?)
+fn read_script(files: &dyn Files, path: &str) -> Result<Option<Script>, PackageError> {
+    let Some(bytes) = files.read(path)? else {
+        return Ok(None);
+    };
+    let script: Script = serde_json::from_slice(&bytes).map_err(|source| PackageError::Json {
+        path: path.to_string(),
+        source,
+    })?;
+    if let Some(index) = script.steps.iter().position(|s| s.action().is_none()) {
+        return Err(PackageError::InvalidStep {
+            path: path.to_string(),
+            index,
+        });
     }
-
-    fn deploy_script(
-        &mut self,
-        engine: &DatabaseEngine,
-        change_name: &str,
-    ) -> Result<String, Box<dyn std::error::Error>> {
-        Ok(self.deploy_script(engine, change_name)?)
-    }
-
-    fn verify_script(
-        &mut self,
-        engine: &DatabaseEngine,
-        change_name: &str,
-    ) -> Result<Option<String>, Box<dyn std::error::Error>> {
-        Ok(self.verify_script(engine, change_name)?)
-    }
-
-    fn revert_script(
-        &mut self,
-        engine: &DatabaseEngine,
-        change_name: &str,
-    ) -> Result<Option<String>, Box<dyn std::error::Error>> {
-        Ok(self.revert_script(engine, change_name)?)
-    }
+    Ok(Some(script))
 }

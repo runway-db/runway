@@ -17,8 +17,7 @@ struct PlanRow {
 
 impl ListPlanCommand {
     pub fn run(&self, project: &Project, format: &OutputFormat) -> u8 {
-        let mut plans = project.plans();
-        plans.sort_by(|a, b| a.name().cmp(b.name()));
+        let plans: Vec<_> = project.plans().collect();
 
         match format {
             OutputFormat::List => {
@@ -30,8 +29,8 @@ impl ListPlanCommand {
                 let rows: Vec<_> = plans
                     .iter()
                     .map(|p| PlanRow {
-                        name: p.name().clone(),
-                        parent: p.parent().cloned().unwrap_or_default(),
+                        name: p.name().to_string(),
+                        parent: p.parent().unwrap_or_default().to_string(),
                     })
                     .collect();
                 println!("{}", serde_json::to_string_pretty(&rows).unwrap());
@@ -40,8 +39,8 @@ impl ListPlanCommand {
                 let rows: Vec<_> = plans
                     .iter()
                     .map(|p| PlanRow {
-                        name: p.name().clone(),
-                        parent: p.parent().cloned().unwrap_or_default(),
+                        name: p.name().to_string(),
+                        parent: p.parent().unwrap_or_default().to_string(),
                     })
                     .collect();
                 println!("{}", tabled::Table::new(rows));

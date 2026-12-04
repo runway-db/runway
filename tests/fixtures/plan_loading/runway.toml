@@ -1,3 +1,4 @@
+name = "plan-loading"
 engines = [
     "postgres",
     "sqlite"

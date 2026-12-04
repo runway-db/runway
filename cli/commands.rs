@@ -1,18 +1,14 @@
 mod add;
-mod down;
 mod init;
 mod list;
 mod lock;
 mod package;
-mod up;
 
 use crate::commands::add::AddCommand;
-use crate::commands::down::DownCommand;
 use crate::commands::init::InitCommand;
 use crate::commands::list::ListCommand;
 use crate::commands::lock::LockCommand;
 use crate::commands::package::PackageCommand;
-use crate::commands::up::UpCommand;
 use clap::{Parser, Subcommand, ValueEnum};
 use std::process::ExitCode;
 
@@ -57,10 +53,6 @@ pub(crate) enum Command {
     List(ListCommand),
     /// Package migrations into a distributable archive
     Package(PackageCommand),
-    /// Apply migrations to the database
-    Up(UpCommand),
-    /// Revert migrations from the database
-    Down(DownCommand),
 }
 
 impl ExecutableCommand for Command {
@@ -71,8 +63,6 @@ impl ExecutableCommand for Command {
             Command::Lock(command) => command.run(),
             Command::List(command) => command.run(),
             Command::Package(command) => command.run(),
-            Command::Up(command) => command.run(),
-            Command::Down(command) => command.run(),
         }
     }
 }

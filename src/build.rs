@@ -1,120 +1,95 @@
-// `BuildError` is large because it nests descriptor, script and graph errors by
-// value. Reworking the error types is planned for the format reset (M3);
-// until then, allow the lint for this module only.
-#![allow(clippy::result_large_err)]
+//! Loading projects and building packages.
 
-use crate::package::metadata::{EngineMetadata, PackageMetadata};
-use crate::package::{
-    DirectoryWriterBackend, PackageWriter, PackageWriterBackend, ZipWriterBackend,
-};
-use std::fs::OpenOptions;
-use std::path::Path;
-
-pub(crate) mod change;
+pub mod change;
+pub mod compile;
 pub(crate) mod error;
-pub(crate) mod plan;
-pub(crate) mod project;
+pub mod plan;
+pub mod project;
 
-use crate::DatabaseEngine;
-pub use change::{Change, ScriptCollection};
-pub use error::{BuildError, ChangeError, DescriptorError, PlanError, ScriptError};
-pub use plan::{Plan, PlanLock};
-pub use project::Project;
-pub use project::graph::{ChangeGraphError, GraphNode};
+pub use change::{Change, Requirement};
+pub use error::BuildError;
+pub use plan::{LockEntry, Plan, PlanLock};
+pub use project::{EngineBuild, Node, Project};
+
+use crate::package::writer;
+use std::path::Path;
 
 pub fn load_project(path: impl AsRef<Path>) -> Result<Project, BuildError> {
     Project::load(path)
 }
 
-fn write_package_contents<B: PackageWriterBackend>(
-    writer: &mut PackageWriter<B>,
-    project: &Project,
-) -> Result<(), BuildError> {
-    let engines = project.enabled_engines().to_vec();
-    writer
-        .add_package_metadata(&PackageMetadata::new(engines.clone()))
-        .map_err(|e| BuildError::Package(e.to_string()))?;
-
-    for engine in &engines {
-        writer
-            .add_engine(engine)
-            .map_err(|e| BuildError::Package(e.to_string()))?;
-
-        // Verify integrity of all plans for this engine
-        for plan in project.plans() {
-            plan.verify_integrity(engine)?;
-        }
-
-        let nodes = project.changes_for_engine(engine)?;
-        for node in &nodes {
-            writer
-                .add_node(engine, node)
-                .map_err(|e| BuildError::Package(e.to_string()))?;
-        }
-
-        let sequence = nodes
-            .into_iter()
-            .filter_map(|node| match node {
-                GraphNode::Change(c) => Some(c.name().clone()),
-                GraphNode::Plan(p) => Some(format!("@{}", p.name())),
-                GraphNode::Root => None,
-            })
-            .collect();
-        writer
-            .add_engine_metadata(engine, &EngineMetadata::new(sequence))
-            .map_err(|e| BuildError::Package(e.to_string()))?;
-    }
-    Ok(())
+/// How to build a package.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PackageOptions {
+    /// Write a directory instead of a zip.
+    pub exploded: bool,
+    /// Require everything to be released, and mark the package as a release.
+    pub release: bool,
 }
 
-pub fn package_migrations(
+/// Build the project at `path` into a package at `output`.
+pub fn package(
     path: impl AsRef<Path>,
-    output_path: impl AsRef<Path>,
-    exploded: bool,
+    output: impl AsRef<Path>,
+    options: PackageOptions,
 ) -> Result<(), BuildError> {
     let project = Project::load(path)?;
-
-    if exploded {
-        let backend = DirectoryWriterBackend::new(output_path.as_ref().to_path_buf())
-            .map_err(|e| BuildError::Package(e.to_string()))?;
-        let mut writer =
-            PackageWriter::new(backend).map_err(|e| BuildError::Package(e.to_string()))?;
-        write_package_contents(&mut writer, &project)?;
-        writer
-            .finalize()
-            .map_err(|e| BuildError::Package(e.to_string()))?;
+    let files = writer::build_package(&project, options.release)?;
+    if options.exploded {
+        writer::write_dir(&files, output.as_ref())
     } else {
-        let file = OpenOptions::new()
-            .truncate(true)
-            .write(true)
-            .create(true)
-            .open(output_path)
-            .map_err(BuildError::from)?;
-
-        let backend = ZipWriterBackend::new(file);
-        let mut writer =
-            PackageWriter::new(backend).map_err(|e| BuildError::Package(e.to_string()))?;
-        write_package_contents(&mut writer, &project)?;
-        writer
-            .finalize()
-            .map_err(|e| BuildError::Package(e.to_string()))?;
+        writer::write_zip(&files, output.as_ref())
     }
-
-    Ok(())
 }
 
+/// Check that the package at `output` is what building the project at
+/// `path` would produce, without writing anything.
+pub fn check_package(
+    path: impl AsRef<Path>,
+    output: impl AsRef<Path>,
+    options: PackageOptions,
+) -> Result<(), BuildError> {
+    let project = Project::load(path)?;
+    let files = writer::build_package(&project, options.release)?;
+    if options.exploded || output.as_ref().is_dir() {
+        writer::check(&files, output.as_ref())
+    } else {
+        // Zips are compared by their contents, not their bytes.
+        writer::check(&files, output.as_ref())
+    }
+}
+
+/// Build a zipped development package (shorthand for [`package`]).
+pub fn package_migrations(
+    path: impl AsRef<Path>,
+    output: impl AsRef<Path>,
+    exploded: bool,
+) -> Result<(), BuildError> {
+    package(
+        path,
+        output,
+        PackageOptions {
+            exploded,
+            release: false,
+        },
+    )
+}
+
+/// For `build.rs`: package `path` into `$OUT_DIR/migrations.runway`.
 #[cfg(feature = "build")]
 pub fn package_project(path: impl AsRef<Path>) -> Result<(), BuildError> {
     package_named_project(path, "migrations")
 }
 
+/// For `build.rs`: package `path` into `$OUT_DIR/<name>.runway`.
 #[cfg(feature = "build")]
 pub fn package_named_project(path: impl AsRef<Path>, name: &str) -> Result<(), BuildError> {
-    let out_dir =
-        std::env::var("OUT_DIR").map_err(|_| BuildError::Package("OUT_DIR not set".to_string()))?;
-    let output_path = Path::new(&out_dir).join(format!("{}.runway", name));
-    package_migrations(path.as_ref(), &output_path, false)?;
-
+    let out_dir = std::env::var("OUT_DIR").map_err(|_| BuildError::Write {
+        path: path.as_ref().to_path_buf(),
+        message: "OUT_DIR isn't set; call this from build.rs".to_string(),
+    })?;
+    let output = Path::new(&out_dir).join(format!("{name}.runway"));
+    package_migrations(path.as_ref(), &output, false)?;
     println!("cargo:rerun-if-changed={}", path.as_ref().display());
     Ok(())
 }
