@@ -449,6 +449,13 @@ fn pg_url() -> Option<String> {
         .filter(|u| u.starts_with("postgres"))
 }
 
+/// The migration lock is database-wide, so Postgres tests take turns.
+static PG: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn pg_turn() -> std::sync::MutexGuard<'static, ()> {
+    PG.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// A fresh schema per test, so tests don't see each other's tables.
 fn pg_schema(client: &mut postgres::Client) -> String {
     let schema = format!(
@@ -473,6 +480,7 @@ fn postgres_apply_fail_revert() {
         eprintln!("DATABASE_URL not set; skipping");
         return;
     };
+    let _turn = pg_turn();
     let mut client = postgres::Client::connect(&url, postgres::NoTls).unwrap();
     let schema = pg_schema(&mut client);
     let dir = app();
@@ -525,6 +533,7 @@ fn postgres_apply_fail_revert() {
 #[test]
 fn postgres_lock_is_exclusive() {
     let Some(url) = pg_url() else { return };
+    let _turn = pg_turn();
     let mut holder = postgres::Client::connect(&url, postgres::NoTls).unwrap();
     let mut other = postgres::Client::connect(&url, postgres::NoTls).unwrap();
     let schema = pg_schema(&mut holder);
@@ -558,8 +567,11 @@ fn postgres_lock_is_exclusive() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+// The guard only makes Postgres tests take turns; nothing else awaits it.
+#[allow(clippy::await_holding_lock)]
 async fn tokio_postgres_runs_on_a_multithreaded_runtime() {
     let Some(url) = pg_url() else { return };
+    let _turn = pg_turn();
     let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
         .await
         .unwrap();

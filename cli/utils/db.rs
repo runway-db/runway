@@ -3,6 +3,7 @@
 
 use crate::utils::url::sqlite_path;
 use runway::adapters::{PostgresAdapter, SqliteAdapter};
+use runway::migrate::adapter::DbError;
 use runway::migrate::{MigrateError, Migrator, Options, Report};
 use runway::{DatabaseEngine, Package};
 
@@ -19,7 +20,7 @@ impl Db {
                 .map_err(|e| format!("can't open SQLite database: {e}")),
             DatabaseEngine::Postgres => postgres::Client::connect(url, postgres::NoTls)
                 .map(Db::Postgres)
-                .map_err(|e| format!("can't connect to Postgres: {e}")),
+                .map_err(|e| format!("can't connect to Postgres: {}", DbError::new(e))),
             other => Err(format!("{other} isn't supported yet")),
         }
     }
@@ -34,7 +35,9 @@ impl Db {
     pub fn batch(&mut self, sql: &str) -> Result<(), String> {
         match self {
             Db::Sqlite(c) => c.execute_batch(sql).map_err(|e| e.to_string()),
-            Db::Postgres(c) => c.batch_execute(sql).map_err(|e| e.to_string()),
+            Db::Postgres(c) => c
+                .batch_execute(sql)
+                .map_err(|e| DbError::new(e).to_string()),
         }
     }
 
@@ -64,7 +67,9 @@ impl Db {
                 Ok(out)
             }
             Db::Postgres(c) => {
-                let messages = c.simple_query(sql).map_err(|e| e.to_string())?;
+                let messages = c
+                    .simple_query(sql)
+                    .map_err(|e| DbError::new(e).to_string())?;
                 Ok(messages
                     .iter()
                     .filter_map(|m| match m {

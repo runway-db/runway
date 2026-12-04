@@ -7,6 +7,7 @@ use crate::utils::url::resolve_engine;
 use clap::Args;
 use runway::build::compile::Compiler;
 use runway::build::{Project, load_with_dependencies};
+use runway::migrate::adapter::DbError;
 use runway::migrate::{DevPackagePolicy, MigrateError, Options, Report, VerifyFailurePolicy};
 use runway::package::format::StepAction;
 use runway::{DatabaseEngine, Package};
@@ -216,11 +217,16 @@ impl Scratch {
                 let name = format!("runway_check_{}_{label}", std::process::id());
                 let mut admin =
                     postgres::Client::connect(url, postgres::NoTls).map_err(|e| e.to_string())?;
-                admin
-                    .batch_execute(&format!(
-                        "DROP DATABASE IF EXISTS {name}; CREATE DATABASE {name}"
-                    ))
-                    .map_err(|e| format!("can't create a scratch database: {e}"))?;
+                // Separately: CREATE DATABASE can't run in a transaction block,
+                // which a multi-statement batch is.
+                for sql in [
+                    format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"),
+                    format!("CREATE DATABASE {name}"),
+                ] {
+                    admin.batch_execute(&sql).map_err(|e| {
+                        format!("can't create a scratch database: {}", DbError::new(e))
+                    })?;
+                }
                 let mut config: postgres::Config = url.parse().map_err(|e| format!("{e}"))?;
                 config.dbname(&name);
                 let client = config.connect(postgres::NoTls).map_err(|e| e.to_string())?;

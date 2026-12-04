@@ -17,8 +17,22 @@ impl std::fmt::Display for DbError {
 impl std::error::Error for DbError {}
 
 impl DbError {
-    pub fn new(e: impl std::fmt::Display) -> Self {
-        Self(e.to_string())
+    /// The error and its causes. Some drivers keep the server's message in
+    /// a cause (`postgres` displays only "db error").
+    pub fn new(e: impl std::error::Error) -> Self {
+        let mut parts = vec![e.to_string()];
+        let mut source = e.source();
+        while let Some(cause) = source {
+            let text = cause.to_string();
+            if !parts.iter().any(|p| p.contains(&text)) {
+                parts.push(text);
+            }
+            source = cause.source();
+        }
+        if parts.len() > 1 && parts[0] == "db error" {
+            parts.remove(0);
+        }
+        Self(parts.join(": "))
     }
 }
 

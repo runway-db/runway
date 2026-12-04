@@ -6,7 +6,7 @@ use crate::utils::url::{resolve_engine, sqlite_path};
 use clap::{Args, ValueEnum};
 use runway::build::rebase::plan_rebase;
 use runway::build::{Project, load_with_dependencies};
-use runway::migrate::adapter::{Adapter, HistoryRow, LockInfo, Status};
+use runway::migrate::adapter::{Adapter, DbError, HistoryRow, LockInfo, Status};
 use runway::migrate::{
     DevPackagePolicy, MigrateError, Migrator, Options, Report, Target, VerifyFailurePolicy,
 };
@@ -139,7 +139,7 @@ impl Connection {
             }
             DatabaseEngine::Postgres => {
                 let mut client = postgres::Client::connect(&self.url, postgres::NoTls)
-                    .map_err(|e| format!("can't connect to Postgres: {e}"))?;
+                    .map_err(|e| format!("can't connect to Postgres: {}", DbError::new(e)))?;
                 let adapter = runway::adapters::PostgresAdapter::new(&mut client);
                 run_op(
                     Migrator::new(adapter, &packages).with_options(options),

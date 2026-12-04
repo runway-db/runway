@@ -278,15 +278,22 @@ macro_rules! postgres_adapter {
             }
 
             async fn in_transaction(&mut self) -> DbResult<bool> {
-                // Outside a transaction each statement starts its own, so the
-                // two timestamps match. In an aborted transaction this errors.
-                match maybe_await!(
+                // Outside a transaction, a simple-protocol query is its own
+                // transaction, so it starts when the statement does. (Over the
+                // extended protocol the two differ by microseconds.) Inside
+                // one, now() is when it began. In an aborted one this errors.
+                let messages = maybe_await!(
                     $mode,
-                    self.client.query_one("SELECT now() = statement_timestamp()", &[])
-                ) {
-                    Ok(row) => Ok(!row.get::<_, bool>(0)),
-                    Err(_) => Ok(true),
-                }
+                    self.client
+                        .simple_query("SELECT now() = statement_timestamp()")
+                );
+                let same = messages.ok().and_then(|messages| {
+                    messages.into_iter().find_map(|m| match m {
+                        SimpleQueryMessage::Row(row) => row.get(0).map(|v| v == "t"),
+                        _ => None,
+                    })
+                });
+                Ok(same != Some(true))
             }
 
             async fn limit_statements(&mut self, timeout: Duration) -> DbResult<SavedSettings> {
@@ -328,6 +335,7 @@ mod sync {
     use crate::migrate::adapter::{
         Adapter, DbError, DbResult, HistoryRow, LockError, LockInfo, NewRow, SavedSettings, Status,
     };
+    use postgres::SimpleQueryMessage;
     use postgres::error::SqlState;
     use postgres::types::ToSql;
     use std::time::Duration;
@@ -348,6 +356,7 @@ mod nonblocking {
         Adapter, DbError, DbResult, HistoryRow, LockError, LockInfo, NewRow, SavedSettings, Status,
     };
     use std::time::Duration;
+    use tokio_postgres::SimpleQueryMessage;
     use tokio_postgres::error::SqlState;
     use tokio_postgres::types::ToSql;
 
