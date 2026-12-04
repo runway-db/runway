@@ -37,6 +37,14 @@ impl Files for DirFiles {
     }
 }
 
+struct MemFiles(std::collections::BTreeMap<String, Vec<u8>>);
+
+impl Files for MemFiles {
+    fn read(&self, path: &str) -> Result<Option<Vec<u8>>, PackageError> {
+        Ok(self.0.get(path).cloned())
+    }
+}
+
 trait ReadSeek: Read + Seek + Send {}
 impl<T: Read + Seek + Send> ReadSeek for T {}
 
@@ -125,6 +133,11 @@ impl Package {
     /// Load a zipped package from memory, e.g. from `include_bytes!`.
     pub fn from_bytes(bytes: impl AsRef<[u8]>) -> Result<Self, PackageError> {
         Self::from_reader(Box::new(std::io::Cursor::new(bytes.as_ref().to_vec())))
+    }
+
+    /// Load a package from files in memory (path inside the package → bytes).
+    pub fn from_memory(files: BTreeMap<String, Vec<u8>>) -> Result<Self, PackageError> {
+        Self::from_files(Box::new(MemFiles(files)))
     }
 
     fn from_reader(reader: Box<dyn ReadSeek>) -> Result<Self, PackageError> {

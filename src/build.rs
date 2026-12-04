@@ -51,12 +51,48 @@ pub fn check_package(
 ) -> Result<(), BuildError> {
     let project = Project::load(path)?;
     let files = writer::build_package(&project, options.release)?;
-    if options.exploded || output.as_ref().is_dir() {
-        writer::check(&files, output.as_ref())
-    } else {
-        // Zips are compared by their contents, not their bytes.
-        writer::check(&files, output.as_ref())
+    // Directories and zips are compared by their contents.
+    writer::check(&files, output.as_ref())
+}
+
+/// Build a project straight into a loaded [`Package`], without writing it.
+pub fn build_in_memory(project: &Project, release: bool) -> Result<crate::Package, BuildError> {
+    let files = writer::build_package(project, release)?;
+    Ok(crate::Package::from_memory(files)?)
+}
+
+/// Load what a project needs to migrate: its own package, built in memory,
+/// then each dependency with a `path` (built, if it's a project).
+pub fn load_with_dependencies(project: &Project) -> Result<Vec<crate::Package>, BuildError> {
+    let mut packages = vec![build_in_memory(project, false)?];
+    let mut seen = std::collections::BTreeSet::from([project.name().to_string()]);
+    let mut queue: Vec<(std::path::PathBuf, String)> = dependency_paths(project);
+    while let Some((path, name)) = queue.pop() {
+        if !seen.insert(name) {
+            continue;
+        }
+        if path.join("runway.toml").is_file() {
+            let dependency = Project::load(&path)?;
+            queue.extend(dependency_paths(&dependency));
+            packages.push(build_in_memory(&dependency, false)?);
+        } else {
+            packages.push(crate::Package::load(&path)?);
+        }
     }
+    Ok(packages)
+}
+
+fn dependency_paths(project: &Project) -> Vec<(std::path::PathBuf, String)> {
+    project
+        .config()
+        .dependencies
+        .iter()
+        .filter_map(|(name, dep)| {
+            dep.path
+                .as_ref()
+                .map(|p| (project.root().join(p), name.clone()))
+        })
+        .collect()
 }
 
 /// Build a zipped development package (shorthand for [`package`]).

@@ -1,6 +1,3 @@
-// Used again by `up` and `down` once the format 2 migrator lands (M4).
-#![allow(dead_code)]
-
 //! Database URLs given to `up` and `down`.
 
 use runway::DatabaseEngine;

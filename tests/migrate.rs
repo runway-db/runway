@@ -1,0 +1,589 @@
+//! The migrator, end to end. SQLite always; Postgres when DATABASE_URL is set.
+
+mod common;
+
+use common::{project, write};
+use runway::Package;
+use runway::adapters::SqliteAdapter;
+use runway::build::{Project, build_in_memory};
+use runway::migrate::adapter::{HistoryRow, Status};
+use runway::migrate::{
+    DevPackagePolicy, MigrateError, Migrator, Options, Target, VerifyFailurePolicy,
+};
+use std::path::Path;
+use std::time::Duration;
+
+fn app() -> tempfile::TempDir {
+    project(&[
+        (
+            "runway.toml",
+            "name = \"app\"\nengines = [\"postgres\", \"sqlite\"]\n",
+        ),
+        ("changes/users/change.toml", ""),
+        (
+            "changes/users/deploy.sql",
+            "BEGIN;\nCREATE TABLE users (id int);\nCOMMIT;\n",
+        ),
+        ("changes/users/revert.sql", "DROP TABLE users;\n"),
+        (
+            "changes/users/verify.sql",
+            "SELECT id FROM users WHERE 1 = 0;\n",
+        ),
+        ("changes/posts/change.toml", "requires = [\"users\"]\n"),
+        ("changes/posts/deploy.sql", "CREATE TABLE posts (id int);\n"),
+        ("changes/posts/revert.sql", "DROP TABLE posts;\n"),
+        (
+            "changes/posts/verify.sql",
+            "SELECT id FROM posts WHERE 1 = 0;\n",
+        ),
+    ])
+}
+
+fn built(root: &Path) -> Package {
+    build_in_memory(&Project::load(root).unwrap(), false).unwrap()
+}
+
+fn options() -> Options {
+    Options {
+        lock_timeout: Duration::from_millis(200),
+        ..Options::default()
+    }
+}
+
+/// Run `f` against a migrator over `conn` with the given packages.
+fn with<R>(
+    conn: &mut rusqlite::Connection,
+    packages: &[&Package],
+    options: Options,
+    f: impl FnOnce(&mut Migrator<'_, SqliteAdapter<'_>>) -> R,
+) -> R {
+    let mut m =
+        Migrator::new(SqliteAdapter::new(conn), packages.iter().copied()).with_options(options);
+    f(&mut m)
+}
+
+fn apply(
+    conn: &mut rusqlite::Connection,
+    packages: &[&Package],
+) -> Result<Vec<String>, MigrateError> {
+    with(conn, packages, options(), |m| m.blocking().apply(None)).map(|r| r.entries)
+}
+
+fn history(conn: &mut rusqlite::Connection) -> Vec<HistoryRow> {
+    with(conn, &[], options(), |m| m.blocking().history()).unwrap()
+}
+
+fn table_exists(conn: &rusqlite::Connection, table: &str) -> bool {
+    conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        [table],
+        |r| r.get::<_, i64>(0),
+    )
+    .unwrap()
+        > 0
+}
+
+#[test]
+fn applies_once_in_order() {
+    let dir = app();
+    let pkg = built(dir.path());
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    assert_eq!(
+        apply(&mut conn, &[&pkg]).unwrap(),
+        ["app:users", "app:posts"]
+    );
+    assert!(apply(&mut conn, &[&pkg]).unwrap().is_empty());
+    let rows = history(&mut conn);
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter()
+            .all(|r| r.status == Status::Success && !r.baseline)
+    );
+}
+
+#[test]
+fn applies_up_to_a_target() {
+    let dir = app();
+    let pkg = built(dir.path());
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    let target = Target::new("app", "users");
+    let entries = with(&mut conn, &[&pkg], options(), |m| {
+        m.blocking().apply(Some(&target))
+    })
+    .unwrap()
+    .entries;
+    assert_eq!(entries, ["app:users"]);
+    assert!(!table_exists(&conn, "posts"));
+    let err = with(&mut conn, &[&pkg], options(), |m| {
+        m.blocking().apply(Some(&Target::new("app", "nope")))
+    })
+    .unwrap_err();
+    assert!(matches!(err, MigrateError::TargetNotFound { .. }), "{err}");
+}
+
+#[test]
+fn a_failing_step_stops_the_run_and_is_recorded() {
+    let dir = app();
+    write(
+        dir.path(),
+        "changes/posts/deploy.sql",
+        "CREATE TABLE posts (id int);\nSELECT * FROM missing;\n",
+    );
+    let pkg = built(dir.path());
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    let err = apply(&mut conn, &[&pkg]).unwrap_err();
+    match &err {
+        MigrateError::StepFailed(failure) => {
+            assert_eq!((failure.change.as_str(), failure.step), ("posts", 2));
+            assert_eq!(failure.source_location, "changes/posts/deploy.sql:2");
+        }
+        other => panic!("{other}"),
+    }
+    let rows = history(&mut conn);
+    assert_eq!(rows[1].status, Status::Failed);
+    assert!(rows[1].error.as_deref().unwrap().contains("missing"));
+
+    // Fix it (unreleased, so editing is fine) and carry on.
+    write(
+        dir.path(),
+        "changes/posts/deploy.sql",
+        "DROP TABLE IF EXISTS posts;\nCREATE TABLE posts (id int);\n",
+    );
+    assert_eq!(
+        apply(&mut conn, &[&built(dir.path())]).unwrap(),
+        ["app:posts"]
+    );
+}
+
+#[test]
+fn a_script_leaving_a_transaction_open_fails() {
+    let dir = app();
+    write(
+        dir.path(),
+        "changes/posts/deploy.sql",
+        "BEGIN;\nCREATE TABLE posts (id int);\n",
+    );
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    let err = apply(&mut conn, &[&built(dir.path())]).unwrap_err();
+    assert!(
+        matches!(err, MigrateError::TransactionLeftOpen { .. }),
+        "{err}"
+    );
+    assert!(!table_exists(&conn, "posts"), "rolled back");
+    assert_eq!(history(&mut conn)[1].status, Status::Failed);
+}
+
+#[test]
+fn modified_and_missing_changes_are_detected() {
+    let dir = app();
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    apply(&mut conn, &[&built(dir.path())]).unwrap();
+
+    write(
+        dir.path(),
+        "changes/users/deploy.sql",
+        "CREATE TABLE users (id bigint);\n",
+    );
+    let err = apply(&mut conn, &[&built(dir.path())]).unwrap_err();
+    assert!(err.to_string().contains("runway rebase"), "{err}");
+
+    let dir = app();
+    std::fs::remove_dir_all(dir.path().join("changes/posts")).unwrap();
+    let err = apply(&mut conn, &[&built(dir.path())]).unwrap_err();
+    assert!(matches!(err, MigrateError::DatabaseAhead { .. }), "{err}");
+}
+
+#[test]
+fn reverts_newest_first_and_checks_before_reverting() {
+    let dir = app();
+    let pkg = built(dir.path());
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    apply(&mut conn, &[&pkg]).unwrap();
+
+    let entries = with(&mut conn, &[&pkg], options(), |m| {
+        m.blocking().revert("app", Some("users"))
+    })
+    .unwrap()
+    .entries;
+    assert_eq!(entries, ["app:posts"]);
+    assert!(!table_exists(&conn, "posts") && table_exists(&conn, "users"));
+
+    // Re-apply, then remove a revert script: nothing may be reverted.
+    apply(&mut conn, &[&pkg]).unwrap();
+    std::fs::remove_file(dir.path().join("changes/users/revert.sql")).unwrap();
+    let no_revert = built(dir.path());
+    let err = with(&mut conn, &[&no_revert], options(), |m| {
+        m.blocking().revert("app", None)
+    })
+    .unwrap_err();
+    // The hash changed too, which is caught first; either way nothing ran.
+    assert!(
+        matches!(
+            err,
+            MigrateError::HashMismatch { .. } | MigrateError::NoRevertScript { .. }
+        ),
+        "{err}"
+    );
+    assert!(table_exists(&conn, "posts"));
+
+    let entries = with(&mut conn, &[&pkg], options(), |m| {
+        m.blocking().revert("app", None)
+    })
+    .unwrap()
+    .entries;
+    assert_eq!(entries, ["app:posts", "app:users"]);
+    assert!(!table_exists(&conn, "users"));
+}
+
+#[test]
+fn interrupted_runs_need_resolving() {
+    let dir = app();
+    let pkg = built(dir.path());
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    apply(&mut conn, &[&pkg]).unwrap();
+    conn.execute(
+        "UPDATE _runway_history SET status = 'running' WHERE name = 'posts'",
+        [],
+    )
+    .unwrap();
+    let err = apply(&mut conn, &[&pkg]).unwrap_err();
+    assert!(matches!(err, MigrateError::ResolveRequired { .. }), "{err}");
+
+    with(&mut conn, &[&pkg], options(), |m| {
+        m.blocking().resolve("app", "posts", true)
+    })
+    .unwrap();
+    assert!(apply(&mut conn, &[&pkg]).unwrap().is_empty());
+}
+
+#[test]
+fn a_held_lock_blocks_and_can_be_removed() {
+    let dir = app();
+    let pkg = built(dir.path());
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    history(&mut conn); // creates the tables
+    conn.execute(
+        "INSERT INTO _runway_lock VALUES (1, 't', 'elsewhere', 42, 'test', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+        [],
+    )
+    .unwrap();
+    let err = apply(&mut conn, &[&pkg]).unwrap_err();
+    assert!(err.to_string().contains("elsewhere (pid 42)"), "{err}");
+
+    let held = with(&mut conn, &[], options(), |m| m.blocking().force_unlock()).unwrap();
+    assert_eq!(held.unwrap().owner_host, "elsewhere");
+    apply(&mut conn, &[&pkg]).unwrap();
+}
+
+#[test]
+fn variables_come_from_options_or_defaults() {
+    let dir = app();
+    write(
+        dir.path(),
+        "changes/posts/deploy.sql",
+        "CREATE TABLE posts (id int, who text DEFAULT :'who');\n",
+    );
+    let pkg = built(dir.path());
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    let err = apply(&mut conn, &[&pkg]).unwrap_err();
+    assert!(matches!(err, MigrateError::MissingVariable { .. }), "{err}");
+    assert!(
+        history(&mut conn).is_empty(),
+        "checked before running anything"
+    );
+
+    let mut opts = options();
+    opts.vars.insert("who".into(), "it's me".into());
+    with(&mut conn, &[&pkg], opts, |m| m.blocking().apply(None)).unwrap();
+    let sql: String = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE name = 'posts'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(sql.contains("DEFAULT 'it''s me'"), "{sql}");
+
+    // A default in [vars] also works.
+    let dir2 = app();
+    write(
+        dir2.path(),
+        "runway.toml",
+        "name = \"app\"\nengines = [\"sqlite\"]\n[vars]\nwho = \"nobody\"\n",
+    );
+    write(
+        dir2.path(),
+        "changes/posts/deploy.sql",
+        "CREATE TABLE posts (id int, who text DEFAULT :'who');\n",
+    );
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    apply(&mut conn, &[&built(dir2.path())]).unwrap();
+}
+
+#[test]
+fn baseline_records_without_running() {
+    let dir = app();
+    let pkg = built(dir.path());
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    let target = Target::new("app", "users");
+
+    // Verify fails on an empty database: nothing is recorded.
+    let err = with(&mut conn, &[&pkg], options(), |m| {
+        m.blocking().baseline(&target)
+    })
+    .unwrap_err();
+    assert!(matches!(err, MigrateError::VerifyFailed(_)), "{err}");
+    assert!(history(&mut conn).is_empty());
+
+    conn.execute_batch("CREATE TABLE users (id int)").unwrap();
+    with(&mut conn, &[&pkg], options(), |m| {
+        m.blocking().baseline(&target)
+    })
+    .unwrap();
+    let rows = history(&mut conn);
+    assert!(rows.len() == 1 && rows[0].baseline && rows[0].applied());
+
+    // The rest applies normally.
+    assert_eq!(apply(&mut conn, &[&pkg]).unwrap(), ["app:posts"]);
+}
+
+#[test]
+fn reverify_reports_broken_end_points() {
+    let dir = app();
+    let pkg = built(dir.path());
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    apply(&mut conn, &[&pkg]).unwrap();
+    conn.execute_batch("DROP TABLE posts").unwrap();
+
+    let report = with(&mut conn, &[&pkg], options(), |m| m.blocking().apply(None)).unwrap();
+    assert_eq!(report.verify_failures.len(), 1);
+
+    let mut strict = options();
+    strict.verify_failure_policy = VerifyFailurePolicy::Error;
+    let err = with(&mut conn, &[&pkg], strict, |m| m.blocking().apply(None)).unwrap_err();
+    assert!(matches!(err, MigrateError::VerifyFailed(_)), "{err}");
+}
+
+fn library(root: &Path) {
+    write(
+        root,
+        "runway.toml",
+        "name = \"auth\"\nengines = [\"postgres\", \"sqlite\"]\n",
+    );
+    write(root, "changes/accounts/change.toml", "");
+    write(
+        root,
+        "changes/accounts/deploy.sql",
+        "CREATE TABLE accounts (id int);",
+    );
+    write(root, "changes/accounts/revert.sql", "DROP TABLE accounts;");
+}
+
+#[test]
+fn dependencies_run_first_and_block_reverts() {
+    let dir = app();
+    let root = dir.path();
+    library(&root.join("auth"));
+    write(
+        root,
+        "runway.toml",
+        "name = \"app\"\nengines = [\"sqlite\"]\n[dependencies]\nauth = { path = \"auth\" }\n",
+    );
+    write(
+        root,
+        "changes/users/change.toml",
+        "requires = [\"auth:accounts\"]\n",
+    );
+    let packages = runway::build::load_with_dependencies(&Project::load(root).unwrap()).unwrap();
+    let refs: Vec<&Package> = packages.iter().collect();
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+
+    let err = apply(&mut conn, &refs[..1]).unwrap_err();
+    assert!(
+        matches!(err, MigrateError::MissingDependency { .. }),
+        "{err}"
+    );
+
+    // Targeting the library leaves the app alone.
+    let entries = with(&mut conn, &refs, options(), |m| {
+        m.blocking().apply(Some(&Target::new("auth", "accounts")))
+    })
+    .unwrap()
+    .entries;
+    assert_eq!(entries, ["auth:accounts"]);
+
+    assert_eq!(apply(&mut conn, &refs).unwrap(), ["app:users", "app:posts"]);
+    let err = with(&mut conn, &refs, options(), |m| {
+        m.blocking().revert("auth", None)
+    })
+    .unwrap_err();
+    assert!(
+        matches!(err, MigrateError::RevertBlockedByDependents { .. }),
+        "{err}"
+    );
+}
+
+#[test]
+fn dev_packages_can_be_refused_once_a_plan_is_applied() {
+    let dir = app();
+    write(dir.path(), "plans/v1/plan.toml", "targets = [\"users\"]\n");
+    let mut project = Project::load(dir.path()).unwrap();
+    project.lock_plan("v1").unwrap();
+    let pkg = built(dir.path());
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    apply(&mut conn, &[&pkg]).unwrap();
+
+    let mut refuse = options();
+    refuse.dev_package_policy = DevPackagePolicy::Refuse;
+    let err = with(&mut conn, &[&pkg], refuse, |m| m.blocking().apply(None)).unwrap_err();
+    assert!(matches!(err, MigrateError::DevPackageRefused(_)), "{err}");
+    let report = with(&mut conn, &[&pkg], options(), |m| m.blocking().apply(None)).unwrap();
+    assert_eq!(report.warnings.len(), 1);
+}
+
+// --- Postgres --------------------------------------------------------------
+
+fn pg_url() -> Option<String> {
+    std::env::var("DATABASE_URL")
+        .ok()
+        .filter(|u| u.starts_with("postgres"))
+}
+
+/// A fresh schema per test, so tests don't see each other's tables.
+fn pg_schema(client: &mut postgres::Client) -> String {
+    let schema = format!(
+        "runway_test_{}",
+        std::process::id() as u64 * 1000 + rand_suffix()
+    );
+    client
+        .batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE; CREATE SCHEMA {schema}; SET search_path TO {schema}"))
+        .unwrap();
+    schema
+}
+
+fn rand_suffix() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    N.fetch_add(1, Ordering::Relaxed)
+}
+
+#[test]
+fn postgres_apply_fail_revert() {
+    let Some(url) = pg_url() else {
+        eprintln!("DATABASE_URL not set; skipping");
+        return;
+    };
+    let mut client = postgres::Client::connect(&url, postgres::NoTls).unwrap();
+    let schema = pg_schema(&mut client);
+    let dir = app();
+    write(
+        dir.path(),
+        "changes/posts/deploy.sql",
+        "BEGIN;\nCREATE TABLE posts (id int);\nGRANT SELECT ON posts TO :\"role\";\nCOMMIT;\n",
+    );
+    let pkg = built(dir.path());
+
+    let run = |client: &mut postgres::Client,
+               opts: Options,
+               f: &dyn Fn(
+        &mut Migrator<'_, runway::adapters::PostgresAdapter<'_>>,
+    ) -> Result<runway::migrate::Report, MigrateError>| {
+        let mut m = Migrator::new(runway::adapters::PostgresAdapter::new(client), [&pkg])
+            .with_options(opts);
+        f(&mut m)
+    };
+
+    // The role doesn't exist: the GRANT fails inside the script's transaction.
+    let mut opts = options();
+    opts.vars.insert("role".into(), "no_such_role_xyz".into());
+    let err = run(&mut client, opts, &|m| m.blocking().apply(None)).unwrap_err();
+    assert!(
+        matches!(&err, MigrateError::StepFailed(f) if f.step == 3),
+        "{err}"
+    );
+    let exists: bool = client
+        .query_one("SELECT to_regclass('posts') IS NOT NULL", &[])
+        .unwrap()
+        .get(0);
+    assert!(!exists, "the failed transaction was rolled back");
+
+    let mut opts = options();
+    opts.vars.insert("role".into(), "PUBLIC".into());
+    // "PUBLIC" quoted is a role name, not the keyword; use the current user.
+    let me: String = client.query_one("SELECT current_user", &[]).unwrap().get(0);
+    opts.vars.insert("role".into(), me);
+    let report = run(&mut client, opts.clone(), &|m| m.blocking().apply(None)).unwrap();
+    assert_eq!(report.entries, ["app:posts"]);
+
+    let report = run(&mut client, opts, &|m| m.blocking().revert("app", None)).unwrap();
+    assert_eq!(report.entries, ["app:posts", "app:users"]);
+    client
+        .batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
+fn postgres_lock_is_exclusive() {
+    let Some(url) = pg_url() else { return };
+    let mut holder = postgres::Client::connect(&url, postgres::NoTls).unwrap();
+    let mut other = postgres::Client::connect(&url, postgres::NoTls).unwrap();
+    let schema = pg_schema(&mut holder);
+    other
+        .batch_execute(&format!("SET search_path TO {schema}"))
+        .unwrap();
+    let dir = app();
+    let pkg = built(dir.path());
+
+    holder
+        .batch_execute(&format!(
+            "SELECT pg_advisory_lock({})",
+            0x5255_4E57_4159_0000_i64
+        ))
+        .unwrap();
+    let mut m = Migrator::new(runway::adapters::PostgresAdapter::new(&mut other), [&pkg])
+        .with_options(options());
+    let err = m.blocking().apply(None).unwrap_err();
+    assert!(matches!(err, MigrateError::LockHeld(_)), "{err}");
+    holder
+        .batch_execute(&format!(
+            "SELECT pg_advisory_unlock({})",
+            0x5255_4E57_4159_0000_i64
+        ))
+        .unwrap();
+    m.blocking().apply(None).unwrap();
+    drop(m);
+    holder
+        .batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tokio_postgres_runs_on_a_multithreaded_runtime() {
+    let Some(url) = pg_url() else { return };
+    let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let schema = format!("runway_test_tokio_{}", std::process::id());
+    client
+        .batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE; CREATE SCHEMA {schema}; SET search_path TO {schema}"))
+        .await
+        .unwrap();
+    let dir = app();
+    let pkg = built(dir.path());
+
+    // Spawning requires the migrator's futures to be Send.
+    let entries = tokio::spawn(async move {
+        let mut m = Migrator::new(runway::adapters::TokioPostgresAdapter::new(&client), [&pkg])
+            .with_options(options());
+        let entries = m.apply(None).await.unwrap().entries;
+        client
+            .batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+            .await
+            .unwrap();
+        entries
+    })
+    .await
+    .unwrap();
+    assert_eq!(entries, ["app:users", "app:posts"]);
+}

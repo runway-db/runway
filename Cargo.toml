@@ -25,6 +25,11 @@ path = "tests/build.rs"
 required-features = ["build"]
 
 [[test]]
+name = "migrate"
+path = "tests/migrate.rs"
+required-features = ["build", "rusqlite", "postgres", "tokio-postgres"]
+
+[[test]]
 name = "engine_disabled"
 path = "tests/engine_disabled.rs"
 required-features = ["build"]
@@ -35,13 +40,15 @@ build = ["generation"]
 # The CLI ships with every supported driver, and a bundled SQLite so the binary
 # doesn't depend on the system's libsqlite3.
 cli = ["generation", "dep:clap", "dep:tabled", "dep:env_logger", "rusqlite", "postgres", "bundled-sqlite"]
-full = ["rusqlite", "postgres", "cli", "build"]
+full = ["rusqlite", "postgres", "tokio-postgres", "cli", "build"]
 generation = ["dep:sha2", "dep:toml", "dep:sqlparser"]
 rusqlite = ["dep:rusqlite"]
 bundled-sqlite = ["rusqlite", "rusqlite/bundled"]
 postgres = ["dep:postgres"]
+tokio-postgres = ["dep:tokio-postgres"]
 
 [dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 env_logger = "0.11"
 tempfile = "3"
 test-log = "0.2"
@@ -57,6 +64,7 @@ zip = { version = "7", default-features = false, features = ["deflate"] }
 sqlparser = { version = "0.64", optional = true }
 rusqlite = { version = "0.38", optional = true }
 postgres = { version = "0.19", optional = true }
+tokio-postgres = { version = "0.7", optional = true }
 clap = { version = "4.5", features = ["derive", "env"], optional = true }
 tabled = { version = "0.16", optional = true }
 env_logger = { version = "0.11", optional = true }

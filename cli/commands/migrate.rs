@@ -1,0 +1,361 @@
+//! Commands that touch a database: up, down, baseline, status, resolve,
+//! unlock.
+
+use crate::commands::ExecutableCommand;
+use crate::utils::url::{resolve_engine, sqlite_path};
+use clap::{Args, ValueEnum};
+use runway::build::{Project, load_with_dependencies};
+use runway::migrate::adapter::{Adapter, HistoryRow, LockInfo, Status};
+use runway::migrate::{
+    DevPackagePolicy, MigrateError, Migrator, Options, Report, Target, VerifyFailurePolicy,
+};
+use runway::{DatabaseEngine, Package};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// Where the migrations come from, and where they go.
+#[derive(Args)]
+pub(crate) struct Connection {
+    /// A runway project (built on the fly, with its dependencies' paths) or a
+    /// built package
+    #[arg(short, long, default_value = ".")]
+    path: PathBuf,
+
+    /// Extra packages to supply, e.g. dependencies without a path
+    #[arg(long = "package", value_name = "PATH")]
+    packages: Vec<PathBuf>,
+
+    /// Database engine (inferred from the URL scheme if omitted)
+    #[arg(short, long)]
+    engine: Option<DatabaseEngine>,
+
+    /// Database URL, e.g. `postgres://user@host/db` or `sqlite://dev.db`
+    #[arg(short, long, env = "DATABASE_URL")]
+    url: String,
+
+    /// Set a run-time variable (repeatable)
+    #[arg(long = "set", value_name = "NAME=VALUE", value_parser = parse_var)]
+    vars: Vec<(String, String)>,
+
+    /// How long to wait for another run's lock, in seconds
+    #[arg(long, default_value_t = 300)]
+    lock_timeout: u64,
+}
+
+fn parse_var(text: &str) -> Result<(String, String), String> {
+    text.split_once('=')
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .ok_or_else(|| format!("expected NAME=VALUE, got `{text}`"))
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum DevPolicy {
+    Warn,
+    Refuse,
+    Allow,
+}
+
+/// What to do once connected.
+enum Op {
+    Apply(Option<Target>),
+    Baseline(Target),
+    Revert(String, Option<String>),
+    Resolve(String, String, bool),
+    Status,
+    Unlock,
+}
+
+enum Outcome {
+    Report(Report),
+    History(Vec<HistoryRow>),
+    Unlocked(Option<LockInfo>),
+}
+
+impl Connection {
+    /// Load the packages; the first is the main one.
+    fn packages(&self) -> Result<Vec<Package>, String> {
+        let mut packages = if self.path.join("runway.toml").is_file() {
+            let project = Project::load(&self.path).map_err(|e| e.to_string())?;
+            load_with_dependencies(&project).map_err(|e| e.to_string())?
+        } else {
+            vec![Package::load(&self.path).map_err(|e| e.to_string())?]
+        };
+        for path in &self.packages {
+            packages.push(Package::load(path).map_err(|e| format!("{path:?}: {e}"))?);
+        }
+        Ok(packages)
+    }
+
+    fn options(&self) -> Options {
+        Options {
+            lock_timeout: Duration::from_secs(self.lock_timeout),
+            vars: self.vars.iter().cloned().collect::<BTreeMap<_, _>>(),
+            runner: format!("runway/{}", env!("CARGO_PKG_VERSION")),
+            ..Options::default()
+        }
+    }
+
+    /// `pkg:entry`, `@pkg:plan`, `entry` or `@plan` (in the main package).
+    fn target(main: &str, text: &str) -> Target {
+        let (at, rest) = match text.strip_prefix('@') {
+            Some(rest) => ("@", rest),
+            None => ("", text),
+        };
+        match rest.split_once(':') {
+            Some((package, entry)) => Target::new(package, format!("{at}{entry}")),
+            None => Target::new(main, text),
+        }
+    }
+
+    fn run(&self, options: Options, op: impl FnOnce(&str) -> Op) -> Result<Outcome, String> {
+        let engine = resolve_engine(self.engine.as_ref(), &self.url)?;
+        let packages = self.packages()?;
+        let op = op(packages[0].name());
+        match engine {
+            DatabaseEngine::Sqlite => {
+                let mut conn = rusqlite::Connection::open(sqlite_path(&self.url))
+                    .map_err(|e| format!("can't open SQLite database: {e}"))?;
+                let adapter = runway::adapters::SqliteAdapter::new(&mut conn);
+                run_op(Migrator::new(adapter, &packages).with_options(options), op)
+            }
+            DatabaseEngine::Postgres => {
+                let mut client = postgres::Client::connect(&self.url, postgres::NoTls)
+                    .map_err(|e| format!("can't connect to Postgres: {e}"))?;
+                let adapter = runway::adapters::PostgresAdapter::new(&mut client);
+                run_op(Migrator::new(adapter, &packages).with_options(options), op)
+            }
+            other => return Err(format!("{other} isn't supported yet")),
+        }
+        .map_err(|e| e.to_string())
+    }
+}
+
+fn run_op<A: Adapter>(mut migrator: Migrator<'_, A>, op: Op) -> Result<Outcome, MigrateError> {
+    let mut m = migrator.blocking();
+    Ok(match op {
+        Op::Apply(target) => Outcome::Report(m.apply(target.as_ref())?),
+        Op::Baseline(target) => Outcome::Report(m.baseline(&target)?),
+        Op::Revert(package, target) => Outcome::Report(m.revert(&package, target.as_deref())?),
+        Op::Resolve(package, name, applied) => {
+            Outcome::Report(m.resolve(&package, &name, applied)?)
+        }
+        Op::Status => Outcome::History(m.history()?),
+        Op::Unlock => Outcome::Unlocked(m.force_unlock()?),
+    })
+}
+
+fn finish(result: Result<Outcome, String>, verb: &str) -> u8 {
+    match result {
+        Ok(Outcome::Report(report)) => {
+            for entry in &report.entries {
+                println!("  {verb} {entry}");
+            }
+            for warning in &report.warnings {
+                eprintln!("warning: {warning}");
+            }
+            if report.entries.is_empty() {
+                println!("Nothing to do");
+            }
+            0
+        }
+        Ok(Outcome::History(rows)) => {
+            for row in rows {
+                let name = if row.is_plan {
+                    format!("@{}", row.name)
+                } else {
+                    format!("{}@{}", row.name, row.revision)
+                };
+                let state = match (row.status, row.reverted, row.baseline) {
+                    (Status::Success, true, _) => "reverted",
+                    (Status::Success, false, true) => "baseline",
+                    (status, _, _) => status.as_str(),
+                };
+                println!(
+                    "{:>5}  {:<9} {}:{}  {}",
+                    row.id,
+                    state,
+                    row.package,
+                    name,
+                    row.at.unwrap_or_default()
+                );
+                if let Some(error) = row.error {
+                    println!("         {error}");
+                }
+            }
+            0
+        }
+        Ok(Outcome::Unlocked(held)) => {
+            match held {
+                Some(info) => println!("Removed the lock held by {info}"),
+                None => println!("No lock was held"),
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("Error: {e}");
+            1
+        }
+    }
+}
+
+/// Apply pending migrations
+#[derive(Args)]
+pub(crate) struct UpCommand {
+    #[command(flatten)]
+    connection: Connection,
+
+    /// Apply up to and including this entry: `change`, `@plan`, or
+    /// `package:change` / `@package:plan` for a dependency
+    #[arg(short, long)]
+    to: Option<String>,
+
+    /// Development packages on a database with a released plan applied
+    #[arg(long, value_enum, default_value = "warn")]
+    dev_packages: DevPolicy,
+
+    /// Fail (exit 1) when re-verifying fails, instead of warning
+    #[arg(long)]
+    strict_verify: bool,
+}
+
+impl ExecutableCommand for UpCommand {
+    fn run(&self) -> u8 {
+        let mut options = self.connection.options();
+        options.dev_package_policy = match self.dev_packages {
+            DevPolicy::Warn => DevPackagePolicy::Warn,
+            DevPolicy::Refuse => DevPackagePolicy::Refuse,
+            DevPolicy::Allow => DevPackagePolicy::Allow,
+        };
+        if self.strict_verify {
+            options.verify_failure_policy = VerifyFailurePolicy::Error;
+        }
+        let result = self.connection.run(options, |main| {
+            Op::Apply(self.to.as_deref().map(|t| Connection::target(main, t)))
+        });
+        finish(result, "applied")
+    }
+}
+
+/// Revert applied migrations, newest first
+#[derive(Args)]
+pub(crate) struct DownCommand {
+    #[command(flatten)]
+    connection: Connection,
+
+    /// Revert down to this entry, which stays applied (default: revert all)
+    #[arg(short, long)]
+    to: Option<String>,
+
+    /// The package to revert (default: the main one)
+    #[arg(long = "of")]
+    of: Option<String>,
+}
+
+impl ExecutableCommand for DownCommand {
+    fn run(&self) -> u8 {
+        let options = self.connection.options();
+        let result = self.connection.run(options, |main| {
+            Op::Revert(
+                self.of.clone().unwrap_or_else(|| main.to_string()),
+                self.to.clone(),
+            )
+        });
+        finish(result, "reverted")
+    }
+}
+
+/// Record migrations as applied without running them, for a database another
+/// tool (e.g. Sqitch) already migrated
+#[derive(Args)]
+pub(crate) struct BaselineCommand {
+    #[command(flatten)]
+    connection: Connection,
+
+    /// Record up to and including this entry
+    #[arg(short, long)]
+    to: String,
+
+    /// Don't run verify scripts first
+    #[arg(long)]
+    no_verify: bool,
+}
+
+impl ExecutableCommand for BaselineCommand {
+    fn run(&self) -> u8 {
+        let mut options = self.connection.options();
+        options.baseline_verify = !self.no_verify;
+        let result = self.connection.run(options, |main| {
+            Op::Baseline(Connection::target(main, &self.to))
+        });
+        finish(result, "recorded")
+    }
+}
+
+/// Show the migration history
+#[derive(Args)]
+pub(crate) struct StatusCommand {
+    #[command(flatten)]
+    connection: Connection,
+}
+
+impl ExecutableCommand for StatusCommand {
+    fn run(&self) -> u8 {
+        let options = self.connection.options();
+        finish(self.connection.run(options, |_| Op::Status), "")
+    }
+}
+
+/// Settle a migration left running by an interrupted run
+#[derive(Args)]
+pub(crate) struct ResolveCommand {
+    #[command(flatten)]
+    connection: Connection,
+
+    /// The interrupted change: `change` or `package:change`
+    change: String,
+
+    /// It completed: record it as applied
+    #[arg(long, conflicts_with = "failed", required_unless_present = "failed")]
+    applied: bool,
+
+    /// It didn't complete (you cleaned up by hand): record it as failed
+    #[arg(long)]
+    failed: bool,
+}
+
+impl ExecutableCommand for ResolveCommand {
+    fn run(&self) -> u8 {
+        let options = self.connection.options();
+        let result = self.connection.run(options, |main| {
+            let target = Connection::target(main, &self.change);
+            Op::Resolve(target.package, target.entry, self.applied)
+        });
+        finish(result, "resolved")
+    }
+}
+
+/// Remove the migration lock, whoever holds it
+#[derive(Args)]
+pub(crate) struct UnlockCommand {
+    #[command(flatten)]
+    connection: Connection,
+
+    /// Confirm: only do this when the lock's owner is certainly gone
+    #[arg(long)]
+    yes: bool,
+}
+
+impl ExecutableCommand for UnlockCommand {
+    fn run(&self) -> u8 {
+        if !self.yes {
+            eprintln!(
+                "Error: removing the lock while its owner is still migrating can corrupt the \
+                 database. Check that it's gone, then pass --yes"
+            );
+            return 1;
+        }
+        let options = self.connection.options();
+        finish(self.connection.run(options, |_| Op::Unlock), "")
+    }
+}

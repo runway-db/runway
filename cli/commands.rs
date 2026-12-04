@@ -2,12 +2,16 @@ mod add;
 mod init;
 mod list;
 mod lock;
+mod migrate;
 mod package;
 
 use crate::commands::add::AddCommand;
 use crate::commands::init::InitCommand;
 use crate::commands::list::ListCommand;
 use crate::commands::lock::LockCommand;
+use crate::commands::migrate::{
+    BaselineCommand, DownCommand, ResolveCommand, StatusCommand, UnlockCommand, UpCommand,
+};
 use crate::commands::package::PackageCommand;
 use clap::{Parser, Subcommand, ValueEnum};
 use std::process::ExitCode;
@@ -53,6 +57,18 @@ pub(crate) enum Command {
     List(ListCommand),
     /// Package migrations into a distributable archive
     Package(PackageCommand),
+    /// Apply pending migrations
+    Up(UpCommand),
+    /// Revert applied migrations, newest first
+    Down(DownCommand),
+    /// Record migrations as applied without running them
+    Baseline(BaselineCommand),
+    /// Show the migration history
+    Status(StatusCommand),
+    /// Settle a migration left running by an interrupted run
+    Resolve(ResolveCommand),
+    /// Remove the migration lock
+    Unlock(UnlockCommand),
 }
 
 impl ExecutableCommand for Command {
@@ -63,6 +79,12 @@ impl ExecutableCommand for Command {
             Command::Lock(command) => command.run(),
             Command::List(command) => command.run(),
             Command::Package(command) => command.run(),
+            Command::Up(command) => command.run(),
+            Command::Down(command) => command.run(),
+            Command::Baseline(command) => command.run(),
+            Command::Status(command) => command.run(),
+            Command::Resolve(command) => command.run(),
+            Command::Unlock(command) => command.run(),
         }
     }
 }

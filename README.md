@@ -39,8 +39,9 @@ cargo install --path . --features cli
 ### 1. Initialize a Project
 Scaffold a new Runway project in the current directory, targeting the listed engines:
 ```bash
-runway init --engine postgres,sqlite
+runway init --engine postgres,sqlite --name app
 ```
+The name identifies this project's changes in the history table, and in other projects that depend on it.
 
 ### 2. Add a Change
 Create a new migration named `create_users`:
@@ -49,10 +50,13 @@ runway add change create_users
 ```
 
 ### 3. Apply Migrations
-Apply all pending migrations to a SQLite database:
+Apply all pending migrations straight from the project (the engine comes from the URL):
 ```bash
-runway up --engine sqlite --url "sqlite://dev.db"
+runway up --url "sqlite://dev.db"
+runway up --url "postgres://app@localhost/app" --set app_role=web
+runway status --url "sqlite://dev.db"
 ```
+Scripts own their transactions: wrap them in `BEGIN; … COMMIT;` where the engine supports transactional DDL. `--set` fills in run-time variables written psql-style as `:"app_role"` (an identifier) or `:'label'` (a string literal).
 
 ### 4. Create a Plan
 Group recent changes into a versioned plan:
@@ -71,13 +75,23 @@ runway lock v1.0
 Bundle your migrations into a ZIP file for your production environment:
 ```bash
 runway package --output migrations.zip
+runway package --release --output migrations.zip   # everything must be in locked plans
+runway package --exploded --check --output migrations/  # is the committed package current?
 ```
 
 ### 7. Revert Changes
 Roll back the database to a specific state:
 ```bash
-runway down --engine sqlite --url "sqlite://dev.db" --to create_users
+runway down --url "sqlite://dev.db" --to create_users
 ```
+
+### 8. Take Over From Another Tool
+For a database another tool (e.g. Sqitch) already migrated, record changes as applied without running them. Verify scripts run first to confirm the schema matches:
+```bash
+runway baseline --url "postgres://…" --to create_users
+```
+
+If a run is interrupted mid-script, `runway resolve <change> --applied|--failed` settles it after you've checked the database, and `runway unlock --yes` removes a lock whose owner is gone.
 
 ## Integration
 
@@ -88,23 +102,23 @@ Runway can be used as a standalone CLI for any project, or embedded directly int
 If you are using Rust, you can use the `runway` crate to run migrations on startup:
 
 ```rust
-use runway::{Migrator, Package, adapters::Rusqlite};
+use runway::{Migrator, Package, adapters::SqliteAdapter};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let conn = rusqlite::Connection::open("prod.db")?;
-    let mut package = Package::load("migrations.zip")?;
-    
-    let adapter = Rusqlite::new(&conn);
-    let mut migrator = Migrator::new(adapter, &mut package);
-    
-    migrator.apply()?;
+    let mut conn = rusqlite::Connection::open("prod.db")?;
+    let package = Package::load("migrations.zip")?;
+
+    let mut migrator = Migrator::new(SqliteAdapter::new(&mut conn), [&package]);
+    migrator.blocking().apply(None)?;
     Ok(())
 }
 ```
 
+The core is async: with `tokio-postgres`, use `TokioPostgresAdapter` and `migrator.apply(None).await`. Copy steps (`\copy`) aren't supported yet.
+
 ## Project Structure
 
-- `runway.toml`: Project configuration (e.g., enabled engines).
+- `runway.toml`: Project configuration: `name`, `engines`, `[vars]` (variable defaults) and `[dependencies]` (packages this one builds on).
 - `changes/`: Directory containing individual change folders.
 - `plans/`: Directory containing plan folders and lockfiles.
 - `_runway_history`: Internal table created in your database to track applied migrations.

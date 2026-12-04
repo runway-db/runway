@@ -106,7 +106,7 @@ The execution order for this package on this engine.
 | `sequence` | Every change and plan marker, in the order they must be applied. A change can appear several times with different revisions. |
 | `type` | `"change"` or `"plan"`. |
 | `revision` | Changes only. Starts at 1. |
-| `released` | `true` if the entry is part of a locked plan **(chosen: precomputed per entry)**. Released entries are frozen. The client uses this flag only to word errors ("released change modified" vs "unreleased change modified, run `runway rebase`"). |
+| `released` | `true` if the entry is part of a locked plan. Released entries are frozen. The client uses this flag only to word errors ("released change modified" vs "unreleased change modified, run `runway rebase`"). |
 | `verify_after` | The changes whose verify steps are re-run after every successful migration: the end points among unreleased changes, plus the targets of the latest plan. Precomputed by the packager. May be empty. |
 
 Plan markers have no scripts. They are recorded in history when reached.

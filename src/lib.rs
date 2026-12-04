@@ -1,7 +1,9 @@
+pub mod adapters;
 #[cfg(feature = "generation")]
 pub mod build;
 mod db;
 pub mod errors;
+pub mod migrate;
 pub mod package;
 
 #[doc(inline)]
@@ -13,6 +15,7 @@ pub use build::{load_project, package_migrations};
 #[cfg(feature = "build")]
 pub use build::{package_named_project, package_project};
 
+pub use migrate::{Migrator, Options, Target};
 pub use package::Package;
 
 #[cfg(feature = "build")]
