@@ -146,11 +146,9 @@ impl<B: PackageWriterBackend> PackageWriter<B> {
             scripts.deploy().as_bytes(),
         )?;
 
-        match scripts.revert() {
-            Some(revert) => self
-                .backend
-                .write_file(&format!("{}/revert.sql", base_path), revert.as_bytes())?,
-            None => (),
+        if let Some(revert) = scripts.revert() {
+            self.backend
+                .write_file(&format!("{}/revert.sql", base_path), revert.as_bytes())?
         }
 
         match scripts.verify() {

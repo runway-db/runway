@@ -65,10 +65,10 @@ impl MigrationSource for DynamicSource {
 
 pub fn load_source(path: &Path) -> Result<DynamicSource, Box<dyn Error>> {
     // Check if it's a zip file
-    if let Some(ext) = path.extension() {
-        if ext == "zip" {
-            return Ok(DynamicSource::Package(Package::load(path)?));
-        }
+    if let Some(ext) = path.extension()
+        && ext == "zip"
+    {
+        return Ok(DynamicSource::Package(Package::load(path)?));
     }
 
     // Check if it's a directory with runway.toml

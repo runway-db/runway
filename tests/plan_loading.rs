@@ -38,7 +38,7 @@ fn test_load_plan_without_lock() {
     let tmp_dir = setup_fixture("plan_loading");
     let base_dir = tmp_dir.path();
 
-    let project = load_project(&base_dir).unwrap();
+    let project = load_project(base_dir).unwrap();
     let plans = project.plans();
     let plan = plans
         .into_iter()

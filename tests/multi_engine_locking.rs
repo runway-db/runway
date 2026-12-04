@@ -13,7 +13,7 @@ fn test_lock_multi_engine_plan() {
     let change_dir = base_dir.join("changes/create_users");
     let plan_dir = base_dir.join("plans/v0.1");
 
-    let mut project = load_project(&base_dir).unwrap();
+    let mut project = load_project(base_dir).unwrap();
     project.lock_plan("v0.1").unwrap();
 
     // Verify lockfile exists
@@ -21,7 +21,7 @@ fn test_lock_multi_engine_plan() {
     assert!(lock_path.exists());
 
     // Reload project and verify lock
-    let project = load_project(&base_dir).unwrap();
+    let project = load_project(base_dir).unwrap();
     let plan = project.get_plan("v0.1").unwrap();
     let lock = plan.lock().expect("Lockfile not found after locking");
 
@@ -61,7 +61,7 @@ fn test_lock_multi_engine_plan() {
     // Wait, if we use the same `plan` object, it already has the lock.
 
     // Let's reload to be sure
-    let project_reloaded = load_project(&base_dir).unwrap();
+    let project_reloaded = load_project(base_dir).unwrap();
     let plan_reloaded = project_reloaded.get_plan("v0.1").unwrap();
     assert_eq!(
         plan_reloaded.hash(&DatabaseEngine::Postgres).unwrap(),

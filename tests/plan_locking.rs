@@ -10,7 +10,7 @@ fn test_lock_plan() {
 
     let plan_dir = base_dir.join("plans/v0.1");
 
-    let mut project = load_project(&base_dir).unwrap();
+    let mut project = load_project(base_dir).unwrap();
     project.lock_plan("v0.1").unwrap();
 
     // Verify lockfile exists
@@ -18,7 +18,7 @@ fn test_lock_plan() {
     assert!(lock_path.exists());
 
     // Reload project and verify lock
-    let project = load_project(&base_dir).unwrap();
+    let project = load_project(base_dir).unwrap();
     let plan = project.get_plan("v0.1").unwrap();
     let lock = plan.lock().expect("Lockfile not found after locking");
 

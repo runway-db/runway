@@ -1,6 +1,6 @@
 use clap::Args;
 use std::fs;
-use std::path::PathBuf;
+use std::path::Path;
 
 #[derive(Args)]
 pub(crate) struct AddChangeCommand {
@@ -9,7 +9,7 @@ pub(crate) struct AddChangeCommand {
 }
 
 impl AddChangeCommand {
-    pub fn run(&self, target_path: &PathBuf) -> u8 {
+    pub fn run(&self, target_path: &Path) -> u8 {
         let name = &self.name;
         let change_dir = target_path.join("changes").join(name);
         if change_dir.exists() {

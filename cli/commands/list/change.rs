@@ -44,7 +44,7 @@ impl ListChangeCommand {
                         description: c.description().clone(),
                     })
                     .collect();
-                println!("{}", tabled::Table::new(rows).to_string());
+                println!("{}", tabled::Table::new(rows));
             }
         }
         0

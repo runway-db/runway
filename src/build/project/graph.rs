@@ -141,9 +141,8 @@ pub(super) fn calculate_change_graph(
 
         // Handle requirements
         for parent_name in change.requires_for_engine(engine) {
-            if parent_name.starts_with('@') {
+            if let Some(plan_name) = parent_name.strip_prefix('@') {
                 // Dependency on a Plan
-                let plan_name = &parent_name[1..];
                 let parent_plan_inner = plans.get(plan_name).ok_or_else(|| {
                     ChangeGraphError::new_missing_parent_error(change.name(), &parent_name)
                 })?;

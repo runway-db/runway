@@ -33,12 +33,12 @@ trait ExecutableCommand {
 /// A database migration tool for the rest of us.
 #[derive(Parser)]
 #[command(author, version, about, long_about = None)]
-pub(crate) struct CLI {
+pub(crate) struct Cli {
     #[command(subcommand)]
     command: Command,
 }
 
-impl CLI {
+impl Cli {
     pub(crate) fn run() -> ExitCode {
         let instance = Self::parse();
         ExitCode::from(instance.command.run())

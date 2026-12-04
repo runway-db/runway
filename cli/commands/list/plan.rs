@@ -44,7 +44,7 @@ impl ListPlanCommand {
                         parent: p.parent().cloned().unwrap_or_default(),
                     })
                     .collect();
-                println!("{}", tabled::Table::new(rows).to_string());
+                println!("{}", tabled::Table::new(rows));
             }
         }
         0

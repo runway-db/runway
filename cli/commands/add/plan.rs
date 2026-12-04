@@ -1,6 +1,6 @@
 use clap::Args;
 use std::fs;
-use std::path::PathBuf;
+use std::path::Path;
 
 #[derive(Args)]
 pub(crate) struct AddPlanCommand {
@@ -9,7 +9,7 @@ pub(crate) struct AddPlanCommand {
 }
 
 impl AddPlanCommand {
-    pub fn run(&self, target_path: &PathBuf) -> u8 {
+    pub fn run(&self, target_path: &Path) -> u8 {
         let name = &self.name;
         let plan_dir = target_path.join("plans").join(name);
         if plan_dir.exists() {

@@ -13,8 +13,7 @@ use std::sync::{Arc, RwLock};
 
 fn discover_changes(path: impl AsRef<Path>) -> Result<Vec<DirEntry>, BuildError> {
     let path = path.as_ref();
-    let dirs = fs::read_dir(&path)?
-        .into_iter()
+    let dirs = fs::read_dir(path)?
         .map(|item| -> Result<DirEntry, BuildError> { item.map_err(|e| e.into()) })
         .filter(|item| match item {
             Ok(entry) if entry.file_name().to_string_lossy().starts_with(".") => {
@@ -63,8 +62,7 @@ fn discover_plans(path: impl AsRef<Path>) -> Result<Vec<DirEntry>, BuildError> {
     if !path.exists() {
         return Ok(vec![]);
     }
-    let dirs = fs::read_dir(&path)?
-        .into_iter()
+    let dirs = fs::read_dir(path)?
         .map(|item| -> Result<DirEntry, BuildError> { item.map_err(|e| e.into()) })
         .filter(|item| match item {
             Ok(entry) if entry.file_name().to_string_lossy().starts_with(".") => {

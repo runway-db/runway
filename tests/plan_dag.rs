@@ -8,7 +8,7 @@ fn test_plan_as_parent() {
     let tmp_dir = setup_fixture("plan_dag");
     let base_dir = tmp_dir.path();
 
-    let project = load_project(&base_dir).unwrap();
+    let project = load_project(base_dir).unwrap();
     let engine = DatabaseEngine::Postgres;
     let nodes = project.changes_for_engine(&engine).unwrap();
 

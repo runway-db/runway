@@ -210,31 +210,31 @@ impl<'a, A: MigrationAdapter, S: MigrationSource> Migrator<'a, A, S> {
             log::debug!("Checking if {} needs to be reverted", item);
             let applied = self.adapter.get_applied_migration(&item)?;
 
-            if let Some(record) = applied {
-                if record.success {
-                    // Check if it's already been reverted in this session or previously
-                    // Actually, let's just trust mark_reverted will handle it or if we want to be more careful:
-                    // We should probably check if record.reverted_at is null in the adapter
+            if let Some(record) = applied
+                && record.success
+            {
+                // Check if it's already been reverted in this session or previously
+                // Actually, let's just trust mark_reverted will handle it or if we want to be more careful:
+                // We should probably check if record.reverted_at is null in the adapter
 
-                    if item.starts_with('@') {
-                        log::info!("Skipping plan {} (nothing to execute for revert)", item);
-                        continue;
-                    }
+                if item.starts_with('@') {
+                    log::info!("Skipping plan {} (nothing to execute for revert)", item);
+                    continue;
+                }
 
-                    log::info!("Reverting change {}", item);
-                    let revert_sql = self.source.revert_script(&engine, &item)?;
+                log::info!("Reverting change {}", item);
+                let revert_sql = self.source.revert_script(&engine, &item)?;
 
-                    if let Some(sql) = revert_sql {
-                        log::trace!("Executing revert SQL for {}:\n{}", item, sql);
-                        self.adapter.execute(&sql)?;
-                        log::debug!("Marking {} as reverted in history", item);
-                        self.adapter.mark_reverted(&item)?;
-                    } else {
-                        log::warn!(
-                            "No revert script found for {}, skipping SQL execution and NOT marking as reverted",
-                            item
-                        );
-                    }
+                if let Some(sql) = revert_sql {
+                    log::trace!("Executing revert SQL for {}:\n{}", item, sql);
+                    self.adapter.execute(&sql)?;
+                    log::debug!("Marking {} as reverted in history", item);
+                    self.adapter.mark_reverted(&item)?;
+                } else {
+                    log::warn!(
+                        "No revert script found for {}, skipping SQL execution and NOT marking as reverted",
+                        item
+                    );
                 }
             }
         }
@@ -422,27 +422,27 @@ impl<'a, A: AsyncMigrationAdapter, S: MigrationSource> Migrator<'a, A, S> {
             log::debug!("Checking if {} needs to be reverted (async)", item);
             let applied = self.adapter.get_applied_migration(&item).await?;
 
-            if let Some(record) = applied {
-                if record.success {
-                    if item.starts_with('@') {
-                        log::info!("Skipping plan {} (nothing to execute for revert)", item);
-                        continue;
-                    }
+            if let Some(record) = applied
+                && record.success
+            {
+                if item.starts_with('@') {
+                    log::info!("Skipping plan {} (nothing to execute for revert)", item);
+                    continue;
+                }
 
-                    log::info!("Reverting change {} (async)", item);
-                    let revert_sql = self.source.revert_script(&engine, &item)?;
+                log::info!("Reverting change {} (async)", item);
+                let revert_sql = self.source.revert_script(&engine, &item)?;
 
-                    if let Some(sql) = revert_sql {
-                        log::trace!("Executing revert SQL for {}:\n{}", item, sql);
-                        self.adapter.execute(&sql).await?;
-                        log::debug!("Marking {} as reverted in history (async)", item);
-                        self.adapter.mark_reverted(&item).await?;
-                    } else {
-                        log::warn!(
-                            "No revert script found for {}, skipping SQL execution and NOT marking as reverted (async)",
-                            item
-                        );
-                    }
+                if let Some(sql) = revert_sql {
+                    log::trace!("Executing revert SQL for {}:\n{}", item, sql);
+                    self.adapter.execute(&sql).await?;
+                    log::debug!("Marking {} as reverted in history (async)", item);
+                    self.adapter.mark_reverted(&item).await?;
+                } else {
+                    log::warn!(
+                        "No revert script found for {}, skipping SQL execution and NOT marking as reverted (async)",
+                        item
+                    );
                 }
             }
         }

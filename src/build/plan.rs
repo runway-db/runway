@@ -169,7 +169,7 @@ impl Plan {
 
             let current_hash = parent_plan
                 .hash(engine)
-                .map_err(|e| crate::build::BuildError::Script(e))?;
+                .map_err(crate::build::BuildError::Script)?;
             let locked_hash = engine_lock
                 .get(&format!("@{}", parent_name))
                 .ok_or_else(|| crate::build::BuildError::Plan {
@@ -213,7 +213,7 @@ impl Plan {
 
             let current_hash = change
                 .hash(engine)
-                .map_err(|e| crate::build::BuildError::Script(e))?;
+                .map_err(crate::build::BuildError::Script)?;
             let locked_hash =
                 engine_lock
                     .get(target)
@@ -244,18 +244,18 @@ impl Plan {
     pub fn hash(&self, engine: &crate::DatabaseEngine) -> Result<String, ScriptError> {
         use sha2::{Digest, Sha256};
 
-        if let Some(lock) = self.lock() {
-            if lock.engines.contains_key(engine) {
-                // If we're locked for this engine, we should probably check if all targets are present
-                // But for now, let's just use the locked hash if it exists.
-                // Wait, Plan::hash is the hash of the PLAN itself, which depends on its targets' hashes.
-                // In the lockfile, we store the hashes of the dependencies.
+        if let Some(lock) = self.lock()
+            && lock.engines.contains_key(engine)
+        {
+            // If we're locked for this engine, we should probably check if all targets are present
+            // But for now, let's just use the locked hash if it exists.
+            // Wait, Plan::hash is the hash of the PLAN itself, which depends on its targets' hashes.
+            // In the lockfile, we store the hashes of the dependencies.
 
-                // If we are locked, we don't calculate a new hash, we return the one that represents
-                // the plan's state at the time of locking.
-                // Actually, the Plan doesn't have its own hash in the lockfile?
-                // Ah, Project::lock_plan stores dependencies.
-            }
+            // If we are locked, we don't calculate a new hash, we return the one that represents
+            // the plan's state at the time of locking.
+            // Actually, the Plan doesn't have its own hash in the lockfile?
+            // Ah, Project::lock_plan stores dependencies.
         }
 
         if let Some(hash) = self.inner.hashes.read().expect("Lock poisoned").get(engine) {

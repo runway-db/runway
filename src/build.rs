@@ -1,3 +1,8 @@
+// `BuildError` is large because it nests descriptor, script and graph errors by
+// value. Reworking the error types is planned for the format reset (M3);
+// until then, allow the lint for this module only.
+#![allow(clippy::result_large_err)]
+
 use crate::package::metadata::{EngineMetadata, PackageMetadata};
 use crate::package::{
     DirectoryWriterBackend, PackageWriter, PackageWriterBackend, ZipWriterBackend,

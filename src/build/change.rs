@@ -123,7 +123,7 @@ impl Change {
             .descriptor
             .engine
             .get(engine)
-            .map_or(true, |x| x.enabled)
+            .is_none_or(|x| x.enabled)
     }
 
     pub fn requires_for_engine(&self, engine: &DatabaseEngine) -> Vec<String> {
@@ -132,9 +132,9 @@ impl Change {
             .inner
             .descriptor
             .engine
-            .get(&engine)
+            .get(engine)
             .map(|x| x.requires.clone())
-            .unwrap_or_else(|| vec![])
+            .unwrap_or_default()
             .into_iter();
 
         let mut result: HashSet<String> =

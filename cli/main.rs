@@ -1,10 +1,10 @@
 mod commands;
 mod utils;
 
-use commands::CLI;
+use commands::Cli;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
     env_logger::init();
-    CLI::run()
+    Cli::run()
 }
