@@ -53,7 +53,10 @@ mod tests {
     use tempfile::TempDir;
 
     fn setup_test_project() -> TempDir {
-        let tmp_dir = tempfile::Builder::new().prefix("runway_add_test").tempdir().unwrap();
+        let tmp_dir = tempfile::Builder::new()
+            .prefix("runway_add_test")
+            .tempdir()
+            .unwrap();
         let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests")
             .join("fixtures")

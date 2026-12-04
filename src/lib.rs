@@ -13,7 +13,7 @@ pub use db::DatabaseEngine;
 pub use build::{load_project, package_migrations};
 
 #[cfg(feature = "build")]
-pub use build::{package_project, package_named_project};
+pub use build::{package_named_project, package_project};
 
 pub use migrator::{MigrationSource, Migrator};
 
@@ -41,11 +41,19 @@ macro_rules! package {
 #[macro_export]
 macro_rules! embed_migrations {
     () => {
-        $crate::Package::from_bytes(include_bytes!(concat!(env!("OUT_DIR"), "/migrations.runway")))
-            .expect("Failed to load embedded migrations")
+        $crate::Package::from_bytes(include_bytes!(concat!(
+            env!("OUT_DIR"),
+            "/migrations.runway"
+        )))
+        .expect("Failed to load embedded migrations")
     };
     ($name:literal) => {
-        $crate::Package::from_bytes(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".runway")))
-            .expect("Failed to load embedded migrations")
+        $crate::Package::from_bytes(include_bytes!(concat!(
+            env!("OUT_DIR"),
+            "/",
+            $name,
+            ".runway"
+        )))
+        .expect("Failed to load embedded migrations")
     };
 }

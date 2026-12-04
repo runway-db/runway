@@ -3,7 +3,10 @@ use std::path::Path;
 use tempfile::TempDir;
 
 pub fn setup_fixture(fixture_name: &str) -> TempDir {
-    let tmp_dir = tempfile::Builder::new().prefix(&format!("runway_test_{}", fixture_name)).tempdir().unwrap();
+    let tmp_dir = tempfile::Builder::new()
+        .prefix(&format!("runway_test_{}", fixture_name))
+        .tempdir()
+        .unwrap();
     let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
         .join("fixtures")

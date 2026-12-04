@@ -1,5 +1,7 @@
-use crate::package::{DirectoryWriterBackend, PackageWriter, PackageWriterBackend, ZipWriterBackend};
 use crate::package::metadata::{EngineMetadata, PackageMetadata};
+use crate::package::{
+    DirectoryWriterBackend, PackageWriter, PackageWriterBackend, ZipWriterBackend,
+};
 use std::fs::OpenOptions;
 use std::path::Path;
 
@@ -70,8 +72,8 @@ pub fn package_migrations(
     if exploded {
         let backend = DirectoryWriterBackend::new(output_path.as_ref().to_path_buf())
             .map_err(|e| BuildError::Package(e.to_string()))?;
-        let mut writer = PackageWriter::new(backend)
-            .map_err(|e| BuildError::Package(e.to_string()))?;
+        let mut writer =
+            PackageWriter::new(backend).map_err(|e| BuildError::Package(e.to_string()))?;
         write_package_contents(&mut writer, &project)?;
         writer
             .finalize()
@@ -85,8 +87,8 @@ pub fn package_migrations(
             .map_err(BuildError::from)?;
 
         let backend = ZipWriterBackend::new(file);
-        let mut writer = PackageWriter::new(backend)
-            .map_err(|e| BuildError::Package(e.to_string()))?;
+        let mut writer =
+            PackageWriter::new(backend).map_err(|e| BuildError::Package(e.to_string()))?;
         write_package_contents(&mut writer, &project)?;
         writer
             .finalize()

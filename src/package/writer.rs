@@ -65,7 +65,8 @@ impl<W: Write + Seek> PackageWriterBackend for ZipWriterBackend<W> {
     }
 
     fn add_directory(&mut self, path: &str) -> Result<(), PackageWriterError> {
-        self.writer.add_directory(path, SimpleFileOptions::DEFAULT)?;
+        self.writer
+            .add_directory(path, SimpleFileOptions::DEFAULT)?;
         Ok(())
     }
 
@@ -136,7 +137,8 @@ impl<B: PackageWriterBackend> PackageWriter<B> {
         let scripts = change.scripts_for_engine(engine)?;
         {
             let metadata = ChangeMetadata::new(change, engine)?;
-            self.backend.write_json(&format!("{}/metadata.json", base_path), &metadata)?;
+            self.backend
+                .write_json(&format!("{}/metadata.json", base_path), &metadata)?;
         }
 
         self.backend.write_file(
@@ -145,23 +147,24 @@ impl<B: PackageWriterBackend> PackageWriter<B> {
         )?;
 
         match scripts.revert() {
-            Some(revert) => {
-                self.backend.write_file(&format!("{}/revert.sql", base_path), revert.as_bytes())?
-            }
+            Some(revert) => self
+                .backend
+                .write_file(&format!("{}/revert.sql", base_path), revert.as_bytes())?,
             None => (),
         }
 
         match scripts.verify() {
-            Some(verify) => {
-                self.backend.write_file(&format!("{}/verify.sql", base_path), verify.as_bytes())
-            }
+            Some(verify) => self
+                .backend
+                .write_file(&format!("{}/verify.sql", base_path), verify.as_bytes()),
             None => Ok(()),
         }
     }
 
     pub(crate) fn add_engine(&mut self, engine: &DatabaseEngine) -> Result<(), PackageWriterError> {
         log::trace!("Adding engine: {:?} to package", engine);
-        self.backend.add_directory(&format!("engines/{}", engine.identifier()))
+        self.backend
+            .add_directory(&format!("engines/{}", engine.identifier()))
     }
 
     pub(crate) fn add_engine_metadata(
@@ -183,7 +186,8 @@ impl<B: PackageWriterBackend> PackageWriter<B> {
         let base_path = format!("engines/{}/@{}", engine.identifier(), plan.name());
         let hash = Some(plan.hash(engine)?);
         let metadata = PlanMetadata::new(plan, hash);
-        self.backend.write_json(&format!("{}/metadata.json", base_path), &metadata)?;
+        self.backend
+            .write_json(&format!("{}/metadata.json", base_path), &metadata)?;
         Ok(())
     }
 

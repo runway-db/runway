@@ -1,6 +1,6 @@
 mod common;
 use common::setup_fixture;
-use runway::{package_migrations, Migrator, Package, adapters};
+use runway::{Migrator, Package, adapters, package_migrations};
 use test_log::test;
 
 #[test]
@@ -14,7 +14,11 @@ fn simple_migrations() {
     let mut package = Package::load(&output_path).unwrap();
     assert_eq!(package.engines().len(), 2);
     assert!(package.engines().contains(&runway::DatabaseEngine::Sqlite));
-    assert!(package.engines().contains(&runway::DatabaseEngine::Postgres));
+    assert!(
+        package
+            .engines()
+            .contains(&runway::DatabaseEngine::Postgres)
+    );
 
     let engine = runway::DatabaseEngine::Sqlite;
     let metadata = package.engine_metadata(&engine).unwrap();
@@ -32,16 +36,32 @@ fn simple_migrations() {
     migrator.apply().expect("Failed to apply migrations");
 
     // Verify it worked
-    let user_count: i32 = conn.query_row("SELECT count(*) FROM users", [], |r| r.get(0)).unwrap();
+    let user_count: i32 = conn
+        .query_row("SELECT count(*) FROM users", [], |r| r.get(0))
+        .unwrap();
     assert_eq!(user_count, 0);
 
     // Verify history table
-    let history_count: i32 = conn.query_row("SELECT count(*) FROM _runway_history WHERE success = 1", [], |r| r.get(0)).unwrap();
+    let history_count: i32 = conn
+        .query_row(
+            "SELECT count(*) FROM _runway_history WHERE success = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
     // 8 items in sequence, they should all be in history
     assert_eq!(history_count, 8);
 
     // Run it again, should be idempotent
-    migrator.apply().expect("Failed to apply migrations second time");
-    let history_count2: i32 = conn.query_row("SELECT count(*) FROM _runway_history WHERE success = 1", [], |r| r.get(0)).unwrap();
+    migrator
+        .apply()
+        .expect("Failed to apply migrations second time");
+    let history_count2: i32 = conn
+        .query_row(
+            "SELECT count(*) FROM _runway_history WHERE success = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert_eq!(history_count2, 8);
 }

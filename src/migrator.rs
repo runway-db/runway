@@ -4,11 +4,30 @@ use crate::package::metadata::{ChangeMetadata, EngineMetadata};
 use std::time::Instant;
 
 pub trait MigrationSource {
-    fn engine_metadata(&mut self, engine: &DatabaseEngine) -> Result<EngineMetadata, Box<dyn std::error::Error>>;
-    fn change_metadata(&mut self, engine: &DatabaseEngine, change_name: &str) -> Result<ChangeMetadata, Box<dyn std::error::Error>>;
-    fn deploy_script(&mut self, engine: &DatabaseEngine, change_name: &str) -> Result<String, Box<dyn std::error::Error>>;
-    fn verify_script(&mut self, engine: &DatabaseEngine, change_name: &str) -> Result<Option<String>, Box<dyn std::error::Error>>;
-    fn revert_script(&mut self, engine: &DatabaseEngine, change_name: &str) -> Result<Option<String>, Box<dyn std::error::Error>>;
+    fn engine_metadata(
+        &mut self,
+        engine: &DatabaseEngine,
+    ) -> Result<EngineMetadata, Box<dyn std::error::Error>>;
+    fn change_metadata(
+        &mut self,
+        engine: &DatabaseEngine,
+        change_name: &str,
+    ) -> Result<ChangeMetadata, Box<dyn std::error::Error>>;
+    fn deploy_script(
+        &mut self,
+        engine: &DatabaseEngine,
+        change_name: &str,
+    ) -> Result<String, Box<dyn std::error::Error>>;
+    fn verify_script(
+        &mut self,
+        engine: &DatabaseEngine,
+        change_name: &str,
+    ) -> Result<Option<String>, Box<dyn std::error::Error>>;
+    fn revert_script(
+        &mut self,
+        engine: &DatabaseEngine,
+        change_name: &str,
+    ) -> Result<Option<String>, Box<dyn std::error::Error>>;
 }
 
 pub struct Migrator<'a, A, S: MigrationSource> {
@@ -60,7 +79,12 @@ impl<'a, A: MigrationAdapter, S: MigrationSource> Migrator<'a, A, S> {
                     } else {
                         let change_metadata = self.source.change_metadata(&engine, &item)?;
                         if change_metadata.hash() != record.hash {
-                            log::error!("Hash mismatch for change {}: expected {}, found {}", item, change_metadata.hash(), record.hash);
+                            log::error!(
+                                "Hash mismatch for change {}: expected {}, found {}",
+                                item,
+                                change_metadata.hash(),
+                                record.hash
+                            );
                             return Err(format!(
                                 "Hash mismatch for change {}: expected {}, found {}",
                                 item,
@@ -73,12 +97,19 @@ impl<'a, A: MigrationAdapter, S: MigrationSource> Migrator<'a, A, S> {
                         continue;
                     }
                 } else {
-                    log::warn!("Migration {} was previously attempted but failed. Retrying.", item);
+                    log::warn!(
+                        "Migration {} was previously attempted but failed. Retrying.",
+                        item
+                    );
                 }
             }
 
             // Apply it
-            let type_name = if item.starts_with('@') { "plan" } else { "change" };
+            let type_name = if item.starts_with('@') {
+                "plan"
+            } else {
+                "change"
+            };
             log::info!("Applying {} {}", type_name, item);
             let (hash, scripts) = if item.starts_with('@') {
                 // Plans don't have scripts themselves, they are just markers in the sequence
@@ -131,7 +162,12 @@ impl<'a, A: MigrationAdapter, S: MigrationSource> Migrator<'a, A, S> {
                 success,
             };
 
-            log::debug!("Recording migration result for {} (success: {}, duration: {:?})", item, success, duration);
+            log::debug!(
+                "Recording migration result for {} (success: {}, duration: {:?})",
+                item,
+                success,
+                duration
+            );
             self.adapter
                 .record_migration(&migration_record, duration.as_millis() as u64)?;
 
@@ -149,14 +185,19 @@ impl<'a, A: MigrationAdapter, S: MigrationSource> Migrator<'a, A, S> {
         self.adapter.ensure_history_table()?;
 
         let engine = A::ENGINE;
-        log::info!("Reverting migrations for engine: {} to {:?}", engine, target);
+        log::info!(
+            "Reverting migrations for engine: {} to {:?}",
+            engine,
+            target
+        );
         let metadata = self.source.engine_metadata(&engine)?;
         let sequence = metadata.sequence().to_vec();
 
         let to_revert = if let Some(target) = target {
-            let target_pos = sequence.iter().position(|s| s == target).ok_or_else(|| {
-                format!("Target migration {} not found in sequence", target)
-            })?;
+            let target_pos = sequence
+                .iter()
+                .position(|s| s == target)
+                .ok_or_else(|| format!("Target migration {} not found in sequence", target))?;
             sequence[(target_pos + 1)..].to_vec()
         } else {
             sequence
@@ -174,7 +215,7 @@ impl<'a, A: MigrationAdapter, S: MigrationSource> Migrator<'a, A, S> {
                     // Check if it's already been reverted in this session or previously
                     // Actually, let's just trust mark_reverted will handle it or if we want to be more careful:
                     // We should probably check if record.reverted_at is null in the adapter
-                    
+
                     if item.starts_with('@') {
                         log::info!("Skipping plan {} (nothing to execute for revert)", item);
                         continue;
@@ -189,7 +230,10 @@ impl<'a, A: MigrationAdapter, S: MigrationSource> Migrator<'a, A, S> {
                         log::debug!("Marking {} as reverted in history", item);
                         self.adapter.mark_reverted(&item)?;
                     } else {
-                        log::warn!("No revert script found for {}, skipping SQL execution and NOT marking as reverted", item);
+                        log::warn!(
+                            "No revert script found for {}, skipping SQL execution and NOT marking as reverted",
+                            item
+                        );
                     }
                 }
             }
@@ -208,7 +252,10 @@ impl<'a, A: AsyncMigrationAdapter, S: MigrationSource> Migrator<'a, A, S> {
         self.apply_to_async(None).await
     }
 
-    pub async fn apply_to_async(&mut self, target: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
+    pub async fn apply_to_async(
+        &mut self,
+        target: Option<&str>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         log::debug!("Ensuring history table exists (async)");
         self.adapter.ensure_history_table().await?;
 
@@ -240,7 +287,12 @@ impl<'a, A: AsyncMigrationAdapter, S: MigrationSource> Migrator<'a, A, S> {
                     } else {
                         let change_metadata = self.source.change_metadata(&engine, &item)?;
                         if change_metadata.hash() != record.hash {
-                            log::error!("Hash mismatch for change {}: expected {}, found {}", item, change_metadata.hash(), record.hash);
+                            log::error!(
+                                "Hash mismatch for change {}: expected {}, found {}",
+                                item,
+                                change_metadata.hash(),
+                                record.hash
+                            );
                             return Err(format!(
                                 "Hash mismatch for change {}: expected {}, found {}",
                                 item,
@@ -253,11 +305,18 @@ impl<'a, A: AsyncMigrationAdapter, S: MigrationSource> Migrator<'a, A, S> {
                         continue;
                     }
                 } else {
-                    log::warn!("Migration {} was previously attempted but failed. Retrying.", item);
+                    log::warn!(
+                        "Migration {} was previously attempted but failed. Retrying.",
+                        item
+                    );
                 }
             }
 
-            let type_name = if item.starts_with('@') { "plan" } else { "change" };
+            let type_name = if item.starts_with('@') {
+                "plan"
+            } else {
+                "change"
+            };
             log::info!("Applying {} {}", type_name, item);
             let (hash, scripts) = if item.starts_with('@') {
                 ("".to_string(), None)
@@ -308,7 +367,12 @@ impl<'a, A: AsyncMigrationAdapter, S: MigrationSource> Migrator<'a, A, S> {
                 success,
             };
 
-            log::debug!("Recording migration result for {} (success: {}, duration: {:?})", item, success, duration);
+            log::debug!(
+                "Recording migration result for {} (success: {}, duration: {:?})",
+                item,
+                success,
+                duration
+            );
             self.adapter
                 .record_migration(&migration_record, duration.as_millis() as u64)
                 .await?;
@@ -318,23 +382,34 @@ impl<'a, A: AsyncMigrationAdapter, S: MigrationSource> Migrator<'a, A, S> {
             }
         }
 
-        log::info!("Successfully applied all migrations for engine: {} (async)", engine);
+        log::info!(
+            "Successfully applied all migrations for engine: {} (async)",
+            engine
+        );
         Ok(())
     }
 
-    pub async fn revert_async(&mut self, target: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
+    pub async fn revert_async(
+        &mut self,
+        target: Option<&str>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         log::debug!("Ensuring history table exists (async)");
         self.adapter.ensure_history_table().await?;
 
         let engine = A::ENGINE;
-        log::info!("Reverting migrations for engine: {} to {:?} (async)", engine, target);
+        log::info!(
+            "Reverting migrations for engine: {} to {:?} (async)",
+            engine,
+            target
+        );
         let metadata = self.source.engine_metadata(&engine)?;
         let sequence = metadata.sequence().to_vec();
 
         let to_revert = if let Some(target) = target {
-            let target_pos = sequence.iter().position(|s| s == target).ok_or_else(|| {
-                format!("Target migration {} not found in sequence", target)
-            })?;
+            let target_pos = sequence
+                .iter()
+                .position(|s| s == target)
+                .ok_or_else(|| format!("Target migration {} not found in sequence", target))?;
             sequence[(target_pos + 1)..].to_vec()
         } else {
             sequence
@@ -363,7 +438,10 @@ impl<'a, A: AsyncMigrationAdapter, S: MigrationSource> Migrator<'a, A, S> {
                         log::debug!("Marking {} as reverted in history (async)", item);
                         self.adapter.mark_reverted(&item).await?;
                     } else {
-                        log::warn!("No revert script found for {}, skipping SQL execution and NOT marking as reverted (async)", item);
+                        log::warn!(
+                            "No revert script found for {}, skipping SQL execution and NOT marking as reverted (async)",
+                            item
+                        );
                     }
                 }
             }

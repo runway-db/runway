@@ -46,7 +46,10 @@ mod tests {
     use tempfile::TempDir;
 
     fn setup_test_project() -> TempDir {
-        let tmp_dir = tempfile::Builder::new().prefix("runway_lock_test").tempdir().unwrap();
+        let tmp_dir = tempfile::Builder::new()
+            .prefix("runway_lock_test")
+            .tempdir()
+            .unwrap();
         let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests")
             .join("fixtures")
@@ -98,7 +101,10 @@ mod tests {
 
     #[test]
     fn test_lock_non_existent_project() {
-        let tmp_dir = tempfile::Builder::new().prefix("runway_lock_test_empty").tempdir().unwrap();
+        let tmp_dir = tempfile::Builder::new()
+            .prefix("runway_lock_test_empty")
+            .tempdir()
+            .unwrap();
         let cmd = LockCommand {
             plan: "p1".to_string(),
             path: Some(tmp_dir.path().join("non_existent")),

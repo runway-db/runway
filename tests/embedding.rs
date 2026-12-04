@@ -1,6 +1,6 @@
 mod common;
 use common::setup_fixture;
-use runway::{package_migrations, Package};
+use runway::{Package, package_migrations};
 use test_log::test;
 
 // `OUT_DIR` is process-global and tests run in parallel threads, so every test
@@ -8,7 +8,9 @@ use test_log::test;
 static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn env_lock() -> std::sync::MutexGuard<'static, ()> {
-    ENV_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 #[test]
@@ -16,18 +18,18 @@ fn test_from_bytes() {
     let tmp_dir = setup_fixture("simple");
     let base_dir = tmp_dir.path();
     let output_path = base_dir.join("output.zip");
-    
+
     package_migrations(base_dir, &output_path, false).unwrap();
-    
+
     let bytes = std::fs::read(&output_path).unwrap();
     // In a real scenario, this would be include_bytes!
     // But since we want to test with dynamic bytes, we'll leak it to get &'static [u8]
     let static_bytes: &'static [u8] = Box::leak(bytes.into_boxed_slice());
-    
+
     let mut package = Package::from_bytes(static_bytes).unwrap();
     assert_eq!(package.engines().len(), 2);
     assert!(package.engines().contains(&runway::DatabaseEngine::Sqlite));
-    
+
     let engine = runway::DatabaseEngine::Sqlite;
     let deploy = package.deploy_script(&engine, "create_users").unwrap();
     assert!(deploy.contains("CREATE TABLE users"));
@@ -76,7 +78,6 @@ fn test_package_named_project() {
     let package = Package::load(&expected_package).unwrap();
     assert_eq!(package.engines().len(), 2);
 }
-
 
 #[test]
 fn test_package_named_project_with_dash() {

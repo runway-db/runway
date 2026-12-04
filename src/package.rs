@@ -12,7 +12,9 @@ pub mod metadata;
 pub(crate) mod writer;
 
 #[cfg(feature = "generation")]
-pub(crate) use writer::{DirectoryWriterBackend, PackageWriter, PackageWriterBackend, ZipWriterBackend};
+pub(crate) use writer::{
+    DirectoryWriterBackend, PackageWriter, PackageWriterBackend, ZipWriterBackend,
+};
 
 pub(crate) trait PackageBackend {
     fn read_file(&mut self, path: &str) -> Result<String, PackageError>;
@@ -30,10 +32,11 @@ impl<R: Read + Seek> PackageBackend for ZipBackend<R> {
             _ => PackageError::Zip(e),
         })?;
         let mut contents = String::new();
-        file.read_to_string(&mut contents).map_err(|e| PackageError::Io {
-            path: PathBuf::from(path),
-            source: e,
-        })?;
+        file.read_to_string(&mut contents)
+            .map_err(|e| PackageError::Io {
+                path: PathBuf::from(path),
+                source: e,
+            })?;
         Ok(contents)
     }
 
@@ -41,10 +44,11 @@ impl<R: Read + Seek> PackageBackend for ZipBackend<R> {
         match self.archive.by_name(path) {
             Ok(mut file) => {
                 let mut contents = String::new();
-                file.read_to_string(&mut contents).map_err(|e| PackageError::Io {
-                    path: PathBuf::from(path),
-                    source: e,
-                })?;
+                file.read_to_string(&mut contents)
+                    .map_err(|e| PackageError::Io {
+                        path: PathBuf::from(path),
+                        source: e,
+                    })?;
                 Ok(Some(contents))
             }
             Err(zip::result::ZipError::FileNotFound) => Ok(None),
@@ -157,11 +161,7 @@ impl Package {
         engine: &DatabaseEngine,
         change_name: &str,
     ) -> Result<String, PackageError> {
-        let path = format!(
-            "engines/{}/{}/deploy.sql",
-            engine.identifier(),
-            change_name
-        );
+        let path = format!("engines/{}/{}/deploy.sql", engine.identifier(), change_name);
         self.backend.read_file(&path)
     }
 
@@ -170,11 +170,7 @@ impl Package {
         engine: &DatabaseEngine,
         change_name: &str,
     ) -> Result<Option<String>, PackageError> {
-        let path = format!(
-            "engines/{}/{}/revert.sql",
-            engine.identifier(),
-            change_name
-        );
+        let path = format!("engines/{}/{}/revert.sql", engine.identifier(), change_name);
         self.backend.read_file_optional(&path)
     }
 
@@ -183,35 +179,48 @@ impl Package {
         engine: &DatabaseEngine,
         change_name: &str,
     ) -> Result<Option<String>, PackageError> {
-        let path = format!(
-            "engines/{}/{}/verify.sql",
-            engine.identifier(),
-            change_name
-        );
+        let path = format!("engines/{}/{}/verify.sql", engine.identifier(), change_name);
         self.backend.read_file_optional(&path)
     }
 }
 
-
 impl crate::migrator::MigrationSource for Package {
-    fn engine_metadata(&mut self, engine: &DatabaseEngine) -> Result<EngineMetadata, Box<dyn std::error::Error>> {
+    fn engine_metadata(
+        &mut self,
+        engine: &DatabaseEngine,
+    ) -> Result<EngineMetadata, Box<dyn std::error::Error>> {
         Ok(self.engine_metadata(engine)?)
     }
 
-    fn change_metadata(&mut self, engine: &DatabaseEngine, change_name: &str) -> Result<ChangeMetadata, Box<dyn std::error::Error>> {
+    fn change_metadata(
+        &mut self,
+        engine: &DatabaseEngine,
+        change_name: &str,
+    ) -> Result<ChangeMetadata, Box<dyn std::error::Error>> {
         Ok(self.change_metadata(engine, change_name)?)
     }
 
-    fn deploy_script(&mut self, engine: &DatabaseEngine, change_name: &str) -> Result<String, Box<dyn std::error::Error>> {
+    fn deploy_script(
+        &mut self,
+        engine: &DatabaseEngine,
+        change_name: &str,
+    ) -> Result<String, Box<dyn std::error::Error>> {
         Ok(self.deploy_script(engine, change_name)?)
     }
 
-    fn verify_script(&mut self, engine: &DatabaseEngine, change_name: &str) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    fn verify_script(
+        &mut self,
+        engine: &DatabaseEngine,
+        change_name: &str,
+    ) -> Result<Option<String>, Box<dyn std::error::Error>> {
         Ok(self.verify_script(engine, change_name)?)
     }
 
-    fn revert_script(&mut self, engine: &DatabaseEngine, change_name: &str) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    fn revert_script(
+        &mut self,
+        engine: &DatabaseEngine,
+        change_name: &str,
+    ) -> Result<Option<String>, Box<dyn std::error::Error>> {
         Ok(self.revert_script(engine, change_name)?)
     }
 }
-
