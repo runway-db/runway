@@ -114,3 +114,13 @@ fn enabled_change_requiring_a_disabled_change_is_an_error() {
         .to_string();
     assert!(err.contains("disabled"), "unexpected error: {err}");
 }
+
+#[test]
+fn engine_directories_use_the_engine_name() {
+    let dir = project_with_pg_only_change();
+    let out = dir.path().join("exploded");
+    package_migrations(dir.path(), &out, true).unwrap();
+    assert!(out.join("engines/postgres/metadata.json").is_file());
+    assert!(out.join("engines/sqlite/metadata.json").is_file());
+    assert!(!out.join("engines/pg").exists());
+}

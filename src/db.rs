@@ -28,15 +28,6 @@ impl DatabaseEngine {
             Self::MSSQL => "mssql",
         }
     }
-
-    pub fn identifier(&self) -> &str {
-        match self {
-            Self::Postgres => "pg",
-            Self::Sqlite => "sqlite",
-            Self::MySQL => "mysql",
-            Self::MSSQL => "mssql",
-        }
-    }
 }
 
 impl Display for DatabaseEngine {

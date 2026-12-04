@@ -133,7 +133,7 @@ impl<B: PackageWriterBackend> PackageWriter<B> {
         engine: &DatabaseEngine,
         change: &Change,
     ) -> Result<(), PackageWriterError> {
-        let base_path = format!("engines/{}/{}", engine.identifier(), change.name());
+        let base_path = format!("engines/{}/{}", engine.as_str(), change.name());
         let scripts = change.scripts_for_engine(engine)?;
         {
             let metadata = ChangeMetadata::new(change, engine)?;
@@ -162,7 +162,7 @@ impl<B: PackageWriterBackend> PackageWriter<B> {
     pub(crate) fn add_engine(&mut self, engine: &DatabaseEngine) -> Result<(), PackageWriterError> {
         log::trace!("Adding engine: {:?} to package", engine);
         self.backend
-            .add_directory(&format!("engines/{}", engine.identifier()))
+            .add_directory(&format!("engines/{}", engine.as_str()))
     }
 
     pub(crate) fn add_engine_metadata(
@@ -171,7 +171,7 @@ impl<B: PackageWriterBackend> PackageWriter<B> {
         metadata: &EngineMetadata,
     ) -> Result<(), PackageWriterError> {
         self.backend.write_json(
-            &format!("engines/{}/metadata.json", engine.identifier()),
+            &format!("engines/{}/metadata.json", engine.as_str()),
             metadata,
         )
     }
@@ -181,7 +181,7 @@ impl<B: PackageWriterBackend> PackageWriter<B> {
         engine: &DatabaseEngine,
         plan: &Plan,
     ) -> Result<(), PackageWriterError> {
-        let base_path = format!("engines/{}/@{}", engine.identifier(), plan.name());
+        let base_path = format!("engines/{}/@{}", engine.as_str(), plan.name());
         let hash = Some(plan.hash(engine)?);
         let metadata = PlanMetadata::new(plan, hash);
         self.backend

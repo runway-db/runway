@@ -137,7 +137,7 @@ impl Package {
         &mut self,
         engine: &DatabaseEngine,
     ) -> Result<EngineMetadata, PackageError> {
-        let path = format!("engines/{}/metadata.json", engine.identifier());
+        let path = format!("engines/{}/metadata.json", engine.as_str());
         let contents = self.backend.read_file(&path)?;
         Ok(serde_json::from_str(&contents)?)
     }
@@ -147,11 +147,7 @@ impl Package {
         engine: &DatabaseEngine,
         change_name: &str,
     ) -> Result<ChangeMetadata, PackageError> {
-        let path = format!(
-            "engines/{}/{}/metadata.json",
-            engine.identifier(),
-            change_name
-        );
+        let path = format!("engines/{}/{}/metadata.json", engine.as_str(), change_name);
         let contents = self.backend.read_file(&path)?;
         Ok(serde_json::from_str(&contents)?)
     }
@@ -161,7 +157,7 @@ impl Package {
         engine: &DatabaseEngine,
         change_name: &str,
     ) -> Result<String, PackageError> {
-        let path = format!("engines/{}/{}/deploy.sql", engine.identifier(), change_name);
+        let path = format!("engines/{}/{}/deploy.sql", engine.as_str(), change_name);
         self.backend.read_file(&path)
     }
 
@@ -170,7 +166,7 @@ impl Package {
         engine: &DatabaseEngine,
         change_name: &str,
     ) -> Result<Option<String>, PackageError> {
-        let path = format!("engines/{}/{}/revert.sql", engine.identifier(), change_name);
+        let path = format!("engines/{}/{}/revert.sql", engine.as_str(), change_name);
         self.backend.read_file_optional(&path)
     }
 
@@ -179,7 +175,7 @@ impl Package {
         engine: &DatabaseEngine,
         change_name: &str,
     ) -> Result<Option<String>, PackageError> {
-        let path = format!("engines/{}/{}/verify.sql", engine.identifier(), change_name);
+        let path = format!("engines/{}/{}/verify.sql", engine.as_str(), change_name);
         self.backend.read_file_optional(&path)
     }
 }
