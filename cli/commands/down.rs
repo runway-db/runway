@@ -1,5 +1,6 @@
 use crate::commands::ExecutableCommand;
 use crate::utils::source::load_source;
+use crate::utils::url::{resolve_engine, sqlite_path};
 use clap::Parser;
 use runway::{DatabaseEngine, Migrator, adapters};
 use std::path::PathBuf;
@@ -11,11 +12,11 @@ pub(crate) struct DownCommand {
     #[arg(short, long, default_value = ".")]
     path: PathBuf,
 
-    /// Database engine
+    /// Database engine (inferred from the URL scheme if omitted)
     #[arg(short, long)]
-    engine: DatabaseEngine,
+    engine: Option<DatabaseEngine>,
 
-    /// Database connection URL
+    /// Database connection URL, e.g. `postgres://user@host/db` or `sqlite://dev.db`
     #[arg(short, long, env = "DATABASE_URL")]
     url: String,
 
@@ -34,10 +35,18 @@ impl ExecutableCommand for DownCommand {
             }
         };
 
-        match self.engine {
+        let engine = match resolve_engine(self.engine.as_ref(), &self.url) {
+            Ok(e) => e,
+            Err(e) => {
+                eprintln!("Error: {}", e);
+                return 1;
+            }
+        };
+
+        match engine {
             #[cfg(feature = "rusqlite")]
             DatabaseEngine::Sqlite => {
-                let conn = match rusqlite::Connection::open(&self.url) {
+                let conn = match rusqlite::Connection::open(sqlite_path(&self.url)) {
                     Ok(c) => c,
                     Err(e) => {
                         eprintln!("Error connecting to SQLite: {}", e);
@@ -68,7 +77,7 @@ impl ExecutableCommand for DownCommand {
                 }
             }
             _ => {
-                eprintln!("Unsupported engine: {}", self.engine);
+                eprintln!("Unsupported engine: {}", engine);
                 return 1;
             }
         }
