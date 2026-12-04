@@ -140,6 +140,7 @@ The core is async: with `tokio-postgres`, use `TokioPostgresAdapter` and `migrat
 - `_runway_history`: Internal table created in your database to track applied migrations.
 
 - [Package Format](docs/package-format.md): Technical details of the portable ZIP migration package.
+- [Writing Migrations](docs/writing-migrations.md): Transactions, variables, order independence, verify scripts, database tests, revisions, rebase, and checking in CI.
 - [Client Library Guide](docs/client-library-guide.md): Instructions for implementing Runway SDKs in other languages.
 
 ## Development
