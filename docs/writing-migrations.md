@@ -127,7 +127,8 @@ Don't check data, and don't call functions with side effects.
 After every migration, Runway re-runs the verify scripts of the **end points**:
 the unreleased changes that nothing depends on, plus the targets of the latest
 released plan. It doesn't re-verify a change that something depends on, since
-that dependent may legitimately have changed what the earlier change created. Two changes
+that dependent may legitimately have changed what the earlier change created. For the
+same reason, a revision replaced by a later one (`runway rework`) isn't re-verified. Two changes
 with no path between them were written independently, so neither may break the
 other. When re-verifying fails, `runway up` exits 1, and the changes stay applied.
 

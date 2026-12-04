@@ -637,6 +637,50 @@ fn rework_freezes_the_released_revision() {
 }
 
 #[test]
+fn reworked_plan_targets_leave_verify_after() {
+    // v1 targets `view` itself, so before the rework it's re-verified.
+    let dir = project(&[
+        ("runway.toml", "name = \"app\"\nengines = [\"sqlite\"]\n"),
+        ("changes/view/change.toml", ""),
+        (
+            "changes/view/deploy.sql",
+            "CREATE VIEW v AS SELECT 1 AS x;\n",
+        ),
+        ("changes/view/revert.sql", "DROP VIEW v;\n"),
+        ("changes/view/verify.sql", "SELECT x FROM v WHERE false;\n"),
+        ("plans/v1/plan.toml", "targets = [\"view\"]\n"),
+    ]);
+    let root = dir.path();
+    Project::load(root).unwrap().lock_plan("v1").unwrap();
+    let verify_after = |root: &std::path::Path| {
+        let pkg = runway::build::build_in_memory(&Project::load(root).unwrap(), false).unwrap();
+        pkg.engine(&Sqlite)
+            .unwrap()
+            .metadata
+            .verify_after
+            .iter()
+            .map(|c| (c.name.clone(), c.revision))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(verify_after(root), [("view".to_string(), 1)]);
+
+    // Revision 2 may change what revision 1 created on purpose, so only the
+    // current revision is re-verified, and it's named `view`, not `view@1`.
+    Project::load(root).unwrap().rework("view").unwrap();
+    write(
+        root,
+        "changes/view/deploy.sql",
+        "DROP VIEW v;\nCREATE VIEW v AS SELECT 2 AS y;\n",
+    );
+    write(
+        root,
+        "changes/view/verify.sql",
+        "SELECT y FROM v WHERE false;\n",
+    );
+    assert_eq!(verify_after(root), [("view".to_string(), 2)]);
+}
+
+#[test]
 fn rework_refuses_unreleased_changes() {
     let dir = reworkable();
     write(dir.path(), "changes/fresh/change.toml", "");

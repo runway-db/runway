@@ -154,9 +154,9 @@ fn write_engine(files: &mut PackageFiles, build: &EngineBuild) {
         verify_after: build
             .verify_after
             .iter()
-            .map(|name| ChangeRef {
-                name: name.clone(),
-                revision: build.changes[name].revision,
+            .map(|key| ChangeRef {
+                name: build.changes[key].name.clone(),
+                revision: build.changes[key].revision,
             })
             .collect(),
     };

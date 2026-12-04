@@ -12,5 +12,10 @@
       "released": true
     }
   ],
-  "verify_after": []
+  "verify_after": [
+    {
+      "name": "create_users",
+      "revision": 1
+    }
+  ]
 }

@@ -1,5 +1,5 @@
 {
   "name": "v1.0",
   "parent": null,
-  "hash": "h:plan:[\"v1.0\", null, [\"h:[\\\"create_users\\\", 1, [], [\\\"BEGIN\\\", \\\"CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL)\\\", \\\"COMMIT\\\"], [\\\"SELECT id, name FROM users WHERE 1 = 0\\\"]]\"]]"
+  "hash": "ae1433aa5f1b456579bdcad4412e04ce277ba6139820465f058396885d6733d0"
 }

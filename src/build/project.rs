@@ -1087,11 +1087,17 @@ fn verify_after(
             }
         }
     }
+    // A frozen revision (keyed `name@N`) has been superseded by a later one,
+    // which may change what it created on purpose: its verify no longer holds.
     sequence
         .iter()
         .filter_map(|n| match n {
-            Node::Change(name) if selected.contains(name) && changes[name].verify.is_some() => {
-                Some(name.clone())
+            Node::Change(key)
+                if selected.contains(key)
+                    && changes[key].name == *key
+                    && changes[key].verify.is_some() =>
+            {
+                Some(key.clone())
             }
             _ => None,
         })
