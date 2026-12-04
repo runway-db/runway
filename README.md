@@ -37,9 +37,9 @@ cargo install --path . --features cli
 ## CLI Usage
 
 ### 1. Initialize a Project
-Scaffold a new Runway project in the current directory:
+Scaffold a new Runway project in the current directory, targeting the listed engines:
 ```bash
-runway init
+runway init --engine postgres,sqlite
 ```
 
 ### 2. Add a Change

@@ -2,7 +2,7 @@ pub(crate) mod graph;
 
 use super::Change;
 use super::DatabaseEngine;
-use super::error::{BuildError, ChangeError, PlanError};
+use super::error::{BuildError, ChangeError, DescriptorError, PlanError};
 use super::plan::{Plan, PlanLock};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
@@ -120,10 +120,17 @@ impl ProjectConfig {
             source: e.into(),
         })?;
 
-        toml::from_str::<Self>(&descriptor_data).map_err(|e| BuildError::Config {
-            path: descriptor_path,
+        let config = toml::from_str::<Self>(&descriptor_data).map_err(|e| BuildError::Config {
+            path: descriptor_path.clone(),
             source: e.into(),
-        })
+        })?;
+        if config.engines.is_empty() {
+            return Err(BuildError::Config {
+                path: descriptor_path,
+                source: DescriptorError::NoEngines,
+            });
+        }
+        Ok(config)
     }
 }
 

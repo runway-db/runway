@@ -106,6 +106,8 @@ pub enum DescriptorError {
     TomlDe(#[from] toml::de::Error),
     #[error("TOML serialization error: {0}")]
     TomlSer(#[from] toml::ser::Error),
+    #[error("no engines are listed; add e.g. `engines = [\"postgres\"]`")]
+    NoEngines,
 }
 
 impl From<std::io::Error> for BuildError {

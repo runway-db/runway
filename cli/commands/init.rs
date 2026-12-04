@@ -1,5 +1,6 @@
 use crate::commands::ExecutableCommand;
 use clap::Args;
+use runway::DatabaseEngine;
 use std::fs;
 use std::path::PathBuf;
 
@@ -8,6 +9,10 @@ use std::path::PathBuf;
 pub(crate) struct InitCommand {
     /// Path to scaffold out a runway project structure.
     path: Option<PathBuf>,
+
+    /// Database engines the project targets (repeat or comma-separate, e.g. `-e postgres,sqlite`)
+    #[arg(short, long = "engine", required = true, value_delimiter = ',')]
+    engines: Vec<DatabaseEngine>,
 }
 
 impl ExecutableCommand for InitCommand {
@@ -46,7 +51,7 @@ impl ExecutableCommand for InitCommand {
         let changes_dir = target_path.join("changes");
         let plans_dir = target_path.join("plans");
 
-        if let Err(e) = fs::write(&runway_toml, "") {
+        if let Err(e) = fs::write(&runway_toml, render_config(&self.engines)) {
             eprintln!("Error creating runway.toml: {}", e);
             return 1;
         }
@@ -66,6 +71,14 @@ impl ExecutableCommand for InitCommand {
     }
 }
 
+fn render_config(engines: &[DatabaseEngine]) -> String {
+    let mut names: Vec<&str> = engines.iter().map(|e| e.as_str()).collect();
+    names.sort_unstable();
+    names.dedup();
+    let quoted: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
+    format!("engines = [{}]\n", quoted.join(", "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -79,10 +92,18 @@ mod tests {
         let project_dir = tmp_dir.path().join("my_project");
         let cmd = InitCommand {
             path: Some(project_dir.clone()),
+            engines: vec![
+                DatabaseEngine::Sqlite,
+                DatabaseEngine::Postgres,
+                DatabaseEngine::Sqlite,
+            ],
         };
 
         assert_eq!(cmd.run(), 0);
-        assert!(project_dir.join("runway.toml").exists());
+        assert_eq!(
+            fs::read_to_string(project_dir.join("runway.toml")).unwrap(),
+            "engines = [\"postgres\", \"sqlite\"]\n"
+        );
         assert!(project_dir.join("changes").is_dir());
         assert!(project_dir.join("plans").is_dir());
     }
@@ -98,6 +119,11 @@ mod tests {
 
         let cmd = InitCommand {
             path: Some(project_dir.clone()),
+            engines: vec![
+                DatabaseEngine::Sqlite,
+                DatabaseEngine::Postgres,
+                DatabaseEngine::Sqlite,
+            ],
         };
 
         assert_eq!(cmd.run(), 0);
@@ -116,6 +142,11 @@ mod tests {
 
         let cmd = InitCommand {
             path: Some(project_dir.clone()),
+            engines: vec![
+                DatabaseEngine::Sqlite,
+                DatabaseEngine::Postgres,
+                DatabaseEngine::Sqlite,
+            ],
         };
 
         assert_eq!(cmd.run(), 1);
