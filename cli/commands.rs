@@ -1,4 +1,5 @@
 mod add;
+mod check;
 mod init;
 mod list;
 mod lock;
@@ -7,6 +8,7 @@ mod package;
 mod rework;
 
 use crate::commands::add::AddCommand;
+use crate::commands::check::{CheckCommand, TestCommand};
 use crate::commands::init::InitCommand;
 use crate::commands::list::ListCommand;
 use crate::commands::lock::LockCommand;
@@ -76,6 +78,10 @@ pub(crate) enum Command {
     Unlock(UnlockCommand),
     /// Revert and re-apply edited unreleased changes (development databases)
     Rebase(RebaseCommand),
+    /// Run the database tests in tests/ against a database
+    Test(TestCommand),
+    /// Check that the schema doesn't depend on the order changes ran in (CI)
+    Check(CheckCommand),
 }
 
 impl ExecutableCommand for Command {
@@ -94,6 +100,8 @@ impl ExecutableCommand for Command {
             Command::Resolve(command) => command.run(),
             Command::Unlock(command) => command.run(),
             Command::Rebase(command) => command.run(),
+            Command::Test(command) => command.run(),
+            Command::Check(command) => command.run(),
         }
     }
 }

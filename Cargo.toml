@@ -25,6 +25,11 @@ path = "tests/build.rs"
 required-features = ["build"]
 
 [[test]]
+name = "cli"
+path = "tests/cli.rs"
+required-features = ["cli", "build"]
+
+[[test]]
 name = "migrate"
 path = "tests/migrate.rs"
 required-features = ["build", "rusqlite", "postgres", "tokio-postgres"]

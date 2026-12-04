@@ -312,8 +312,13 @@ pub(crate) struct UpCommand {
     #[arg(long, value_enum, default_value = "warn")]
     dev_packages: DevPolicy,
 
-    /// Fail (exit 1) when re-verifying fails, instead of warning
+    /// Only warn when re-verifying fails after migrating (by default, the
+    /// changes stay applied and the exit status is 1)
     #[arg(long)]
+    allow_verify_failures: bool,
+
+    /// The default now; kept so older scripts still work
+    #[arg(long, hide = true)]
     strict_verify: bool,
 }
 
@@ -325,13 +330,21 @@ impl ExecutableCommand for UpCommand {
             DevPolicy::Refuse => DevPackagePolicy::Refuse,
             DevPolicy::Allow => DevPackagePolicy::Allow,
         };
-        if self.strict_verify {
-            options.verify_failure_policy = VerifyFailurePolicy::Error;
-        }
+        // Failures are collected and reported after listing what was applied.
+        options.verify_failure_policy = VerifyFailurePolicy::Warn;
         let result = self.connection.run(options, |main| {
             Op::Apply(self.to.as_deref().map(|t| Connection::target(main, t)))
         });
-        finish(result, "applied")
+        let failed = matches!(&result, Ok(Outcome::Report(r)) if !r.verify_failures.is_empty());
+        let status = finish(result, "applied");
+        if failed && !self.allow_verify_failures {
+            eprintln!(
+                "Error: re-verifying failed after migrating (the changes stay applied). A change \
+                 broke the schema another, independent change verifies; see above"
+            );
+            return 1;
+        }
+        status
     }
 }
 
