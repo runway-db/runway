@@ -86,7 +86,14 @@ Roll back the database to a specific state:
 runway down --url "sqlite://dev.db" --to create_users
 ```
 
-### 8. Take Over From Another Tool
+### 8. Rework a Released Change
+Released changes are frozen. To redefine a view, function or grant after release, start a new revision:
+```bash
+runway rework active_users
+```
+This keeps the released revision in `changes/active_users@1/`, bumps `changes/active_users/` to revision 2, and prefills its revert script with revision 1's deploy script. Fresh databases run every revision in order. Reverting revision 2 leaves revision 1 applied.
+
+### 9. Take Over From Another Tool
 For a database another tool (e.g. Sqitch) already migrated, record changes as applied without running them. Verify scripts run first to confirm the schema matches:
 ```bash
 runway baseline --url "postgres://…" --to create_users

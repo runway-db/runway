@@ -4,6 +4,7 @@ mod list;
 mod lock;
 mod migrate;
 mod package;
+mod rework;
 
 use crate::commands::add::AddCommand;
 use crate::commands::init::InitCommand;
@@ -13,6 +14,7 @@ use crate::commands::migrate::{
     BaselineCommand, DownCommand, ResolveCommand, StatusCommand, UnlockCommand, UpCommand,
 };
 use crate::commands::package::PackageCommand;
+use crate::commands::rework::ReworkCommand;
 use clap::{Parser, Subcommand, ValueEnum};
 use std::process::ExitCode;
 
@@ -51,6 +53,8 @@ pub(crate) enum Command {
     Init(InitCommand),
     /// Lock a plan to prevent further changes
     Lock(LockCommand),
+    /// Start a new revision of a released change
+    Rework(ReworkCommand),
     /// Add a new change or plan
     Add(AddCommand),
     /// List changes or plans
@@ -77,6 +81,7 @@ impl ExecutableCommand for Command {
             Command::Add(command) => command.run(),
             Command::Init(command) => command.run(),
             Command::Lock(command) => command.run(),
+            Command::Rework(command) => command.run(),
             Command::List(command) => command.run(),
             Command::Package(command) => command.run(),
             Command::Up(command) => command.run(),

@@ -553,3 +553,130 @@ fn release_requires_released_dependency_items() {
         .to_string();
     assert!(err.contains("development package"), "{err}");
 }
+
+// --- Revisions -------------------------------------------------------------
+
+/// `view` in locked v1, required by `report` (also in v1).
+fn reworkable() -> tempfile::TempDir {
+    let dir = project(&[
+        ("runway.toml", "name = \"app\"\nengines = [\"sqlite\"]\n"),
+        ("changes/view/change.toml", "description = \"v\"\n"),
+        (
+            "changes/view/deploy.sql",
+            "CREATE VIEW v AS SELECT 1 AS x;\n",
+        ),
+        ("changes/view/revert.sql", "DROP VIEW v;\n"),
+        ("changes/report/change.toml", "requires = [\"view\"]\n"),
+        (
+            "changes/report/deploy.sql",
+            "CREATE TABLE report (x int);\n",
+        ),
+        ("plans/v1/plan.toml", "targets = [\"report\"]\n"),
+    ]);
+    Project::load(dir.path()).unwrap().lock_plan("v1").unwrap();
+    dir
+}
+
+fn keys(build: &runway::build::EngineBuild) -> Vec<String> {
+    build
+        .sequence
+        .iter()
+        .map(|n| match n {
+            Node::Change(c) => c.clone(),
+            Node::Plan(p) => format!("@{p}"),
+        })
+        .collect()
+}
+
+#[test]
+fn rework_freezes_the_released_revision() {
+    let dir = reworkable();
+    let root = dir.path();
+    let mut project = Project::load(root).unwrap();
+    assert_eq!(project.rework("view").unwrap(), 2);
+
+    assert!(root.join("changes/view@1/deploy.sql").is_file());
+    let toml = std::fs::read_to_string(root.join("changes/view/change.toml")).unwrap();
+    assert_eq!(toml, "revision = 2\ndescription = \"v\"\n");
+    let revert = std::fs::read_to_string(root.join("changes/view/revert.sql")).unwrap();
+    assert!(
+        revert.ends_with("CREATE VIEW v AS SELECT 1 AS x;\n"),
+        "{revert}"
+    );
+
+    write(
+        root,
+        "changes/view/deploy.sql",
+        "DROP VIEW v;\nCREATE VIEW v AS SELECT 2 AS x;\n",
+    );
+    let project = Project::load(root).unwrap();
+    let build = project.build(&Sqlite).unwrap();
+    // report (released) still means revision 1; the new revision comes after v1.
+    assert_eq!(keys(&build), ["view@1", "report", "@v1", "view"]);
+    assert!(build.changes["view@1"].released && !build.changes["view"].released);
+    assert_eq!(
+        (
+            build.changes["view"].name.as_str(),
+            build.changes["view"].revision
+        ),
+        ("view", 2)
+    );
+
+    // A new change requires the current revision.
+    write(root, "changes/later/change.toml", "requires = [\"view\"]\n");
+    write(root, "changes/later/deploy.sql", "SELECT 1;\n");
+    let build = Project::load(root).unwrap().build(&Sqlite).unwrap();
+    assert_eq!(keys(&build), ["view@1", "report", "@v1", "view", "later"]);
+
+    // The package holds both revisions.
+    let out = root.join("out.zip");
+    package(root, &out, DEV).unwrap();
+    let pkg = Package::load(&out).unwrap();
+    let engine = pkg.engine(&Sqlite).unwrap();
+    assert!(engine.change("view", 1).is_some() && engine.change("view", 2).is_some());
+}
+
+#[test]
+fn rework_refuses_unreleased_changes() {
+    let dir = reworkable();
+    write(dir.path(), "changes/fresh/change.toml", "");
+    write(dir.path(), "changes/fresh/deploy.sql", "SELECT 1;\n");
+    let mut project = Project::load(dir.path()).unwrap();
+    let err = project.rework("fresh").unwrap_err();
+    assert!(err.to_string().contains("edit it in place"), "{err}");
+}
+
+#[test]
+fn frozen_revisions_are_checked() {
+    let dir = reworkable();
+    let root = dir.path();
+    Project::load(root).unwrap().rework("view").unwrap();
+
+    // Editing the frozen copy breaks the lock.
+    write(
+        root,
+        "changes/view@1/deploy.sql",
+        "CREATE VIEW v AS SELECT 9 AS x;\n",
+    );
+    let err = Project::load(root).unwrap().build(&Sqlite).unwrap_err();
+    assert!(matches!(err, BuildError::LockMismatch { .. }), "{err}");
+    write(
+        root,
+        "changes/view@1/deploy.sql",
+        "CREATE VIEW v AS SELECT 1 AS x;\n",
+    );
+
+    // The directory's revision must match change.toml.
+    std::fs::rename(root.join("changes/view@1"), root.join("changes/view@3")).unwrap();
+    let err = Project::load(root).unwrap_err();
+    assert!(err.to_string().contains("revision is 1"), "{err}");
+    std::fs::rename(root.join("changes/view@3"), root.join("changes/view@1")).unwrap();
+
+    // Every earlier revision must exist.
+    std::fs::rename(root.join("changes/view@1"), root.join("elsewhere")).unwrap();
+    let err = Project::load(root).unwrap_err();
+    assert!(
+        err.to_string().contains("changes/view@1/` is missing"),
+        "{err}"
+    );
+}

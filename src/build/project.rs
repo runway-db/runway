@@ -161,6 +161,87 @@ pub struct Project {
     plans: BTreeMap<String, Plan>,
 }
 
+fn copy_dir(from: &Path, to: &Path) -> Result<(), BuildError> {
+    std::fs::create_dir_all(to).map_err(|e| BuildError::io(to, e))?;
+    for entry in std::fs::read_dir(from).map_err(|e| BuildError::io(from, e))? {
+        let entry = entry.map_err(|e| BuildError::io(from, e))?;
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), &target).map_err(|e| BuildError::io(&target, e))?;
+        }
+    }
+    Ok(())
+}
+
+/// Set the top-level `revision` in `change.toml` text, keeping the rest.
+fn set_revision(text: &str, revision: u32) -> String {
+    let mut out = String::new();
+    let mut done = false;
+    let mut top_level = true;
+    for line in text.lines() {
+        if line.trim_start().starts_with('[') {
+            top_level = false;
+        }
+        let is_revision = top_level
+            && line
+                .split_once('=')
+                .is_some_and(|(key, _)| key.trim() == "revision");
+        if is_revision && !done {
+            out += &format!("revision = {revision}\n");
+            done = true;
+        } else {
+            out += line;
+            out.push('\n');
+        }
+    }
+    if done {
+        out
+    } else {
+        format!("revision = {revision}\n{out}")
+    }
+}
+
+/// Earlier revisions of each change are numbered 1 to n-1, below the
+/// current one.
+fn check_revisions(changes: &BTreeMap<String, Change>) -> Result<(), BuildError> {
+    for change in changes.values().filter(|c| c.is_frozen()) {
+        let error = |message: String| BuildError::Config {
+            path: change.dir().join("change.toml"),
+            message,
+        };
+        let Some(current) = changes.get(change.name()) else {
+            return Err(error(format!(
+                "there's no `changes/{}/` for this earlier revision",
+                change.name()
+            )));
+        };
+        if change.revision() >= current.revision() {
+            return Err(error(format!(
+                "`{}` is at revision {}; earlier revisions must be below it",
+                current.name(),
+                current.revision()
+            )));
+        }
+    }
+    for current in changes.values().filter(|c| !c.is_frozen()) {
+        for revision in 1..current.revision() {
+            let key = format!("{}@{revision}", current.name());
+            if !changes.contains_key(&key) {
+                return Err(BuildError::Config {
+                    path: current.dir().join("change.toml"),
+                    message: format!(
+                        "revision {} needs every earlier revision, but `changes/{key}/` is missing",
+                        current.revision()
+                    ),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 fn subdirectories(dir: &Path) -> Result<Vec<PathBuf>, BuildError> {
     if !dir.exists() {
         return Ok(Vec::new());
@@ -185,8 +266,9 @@ impl Project {
         let mut changes = BTreeMap::new();
         for dir in subdirectories(&root.join("changes"))? {
             let change = Change::load(&dir)?;
-            changes.insert(change.name().to_string(), change);
+            changes.insert(change.key(), change);
         }
+        check_revisions(&changes)?;
         let mut plans = BTreeMap::new();
         for dir in subdirectories(&root.join("plans"))? {
             let plan = Plan::load(&dir)?;
@@ -216,8 +298,20 @@ impl Project {
         &self.config.engines
     }
 
+    /// The current revision of every change.
     pub fn changes(&self) -> impl Iterator<Item = &Change> {
-        self.changes.values()
+        self.changes.values().filter(|c| !c.is_frozen())
+    }
+
+    /// A change's frozen earlier revisions, oldest first.
+    pub fn revisions(&self, name: &str) -> Vec<&Change> {
+        let mut revisions: Vec<&Change> = self
+            .changes
+            .values()
+            .filter(|c| c.is_frozen() && c.name() == name)
+            .collect();
+        revisions.sort_by_key(|c| c.revision());
+        revisions
     }
 
     pub fn change(&self, name: &str) -> Option<&Change> {
@@ -254,7 +348,7 @@ impl Project {
                         .or_insert_with(|| change.name().to_string());
                 }
             }
-            changes.insert(change.name().to_string(), compiled);
+            changes.insert(change.key(), compiled);
         }
 
         let graph = self.graph(engine, &changes)?;
@@ -304,10 +398,22 @@ impl Project {
 
         for plan in plans.values().filter(|p| p.locked) {
             for entry in &plan.entries {
-                if let Some(change) = changes.get_mut(&entry.name) {
+                if let Some(change) = changes.get_mut(&self.key_for(&entry.name, entry.revision)) {
                     change.released = true;
                 }
             }
+        }
+        if let Some(frozen) = changes
+            .iter()
+            .find(|(key, c)| !c.released && self.changes[*key].is_frozen())
+            .map(|(key, _)| key)
+        {
+            return Err(BuildError::Config {
+                path: self.changes[frozen].dir().join("change.toml"),
+                message: format!(
+                    "`{frozen}` isn't in a locked plan for {engine}; earlier revisions are only made by `runway rework` of a released change"
+                ),
+            });
         }
 
         let verify_after = verify_after(&sequence, &graph, &changes, &plans);
@@ -391,7 +497,7 @@ impl Project {
             .changes
             .values()
             .filter(|c| c.enabled_for_engine(engine))
-            .map(|c| (c.name().to_string(), ()))
+            .map(|c| (c.key(), ()))
             .collect();
         let graph = self.graph(engine, &enabled)?;
         Ok(graph
@@ -412,7 +518,7 @@ impl Project {
             .changes
             .values()
             .filter(|c| c.enabled_for_engine(engine))
-            .map(|c| (c.name().to_string(), ()))
+            .map(|c| (c.key(), ()))
             .collect();
         let order = self.graph(engine, &enabled)?.order()?;
         Ok(order
@@ -440,19 +546,25 @@ impl Project {
 
         for name in changes.keys() {
             let child = Node::Change(name.clone());
-            for requirement in self.changes[name].requires_for_engine(engine)? {
+            let change = &self.changes[name];
+            // A released change's requirements mean the revisions its plan
+            // locked; anything else's mean the current ones.
+            let releasing = self.releasing_plan(engine, change.name(), change.revision());
+            for requirement in change.requires_for_engine(engine)? {
                 let parent = match &requirement {
-                    Requirement::Change(parent) => match self.changes.get(parent) {
-                        None => None,
-                        Some(c) if !c.enabled_for_engine(engine) => {
-                            return Err(BuildError::RequirementDisabled {
-                                from: name.clone(),
-                                requirement: requirement.to_string(),
-                                engine: engine.clone(),
-                            });
+                    Requirement::Change(parent) => {
+                        match self.changes.get(&self.resolve(engine, releasing, parent)) {
+                            None => None,
+                            Some(c) if !c.enabled_for_engine(engine) => {
+                                return Err(BuildError::RequirementDisabled {
+                                    from: name.clone(),
+                                    requirement: requirement.to_string(),
+                                    engine: engine.clone(),
+                                });
+                            }
+                            Some(c) => Some(Node::Change(c.key())),
                         }
-                        Some(_) => Some(Node::Change(parent.clone())),
-                    },
+                    }
                     Requirement::Plan(plan) => self
                         .plans
                         .contains_key(plan)
@@ -470,9 +582,30 @@ impl Project {
             }
         }
 
+        // Each revision follows the one before it.
+        for (key, change) in changes.keys().map(|k| (k, &self.changes[k])) {
+            if !change.is_frozen() {
+                continue;
+            }
+            let next = (change.revision() + 1..)
+                .map(|r| self.key_for(change.name(), r))
+                .take_while(|k| self.changes.contains_key(k))
+                .find(|k| changes.contains_key(k));
+            if let Some(next) = next {
+                let next = Node::Change(next);
+                graph.add_edge(&Node::Change(key.clone()), &next);
+                // And after the plan that released the revision it replaces.
+                if let Some(plan) = self.releasing_plan(engine, change.name(), change.revision()) {
+                    graph.add_edge(&Node::Plan(plan.to_string()), &next);
+                }
+            }
+        }
+
         for plan in self.plans.values() {
             let node = Node::Plan(plan.name().to_string());
+            let releasing = plan.is_locked().then(|| plan.name());
             for target in plan.targets() {
+                let target = &self.resolve(engine, releasing, target);
                 let Some(change) = self.changes.get(target) else {
                     return Err(BuildError::MissingRequirement {
                         from: format!("@{}", plan.name()),
@@ -495,6 +628,129 @@ impl Project {
             }
         }
         Ok(graph)
+    }
+
+    /// The key of `(name, revision)`: `name` for the current revision,
+    /// else `name@revision`.
+    fn key_for(&self, name: &str, revision: u32) -> String {
+        match self.changes.get(name) {
+            Some(current) if current.revision() == revision => name.to_string(),
+            Some(_) => format!("{name}@{revision}"),
+            None => name.to_string(),
+        }
+    }
+
+    /// The locked plan whose lock lists `(name, revision)` for this engine.
+    fn releasing_plan(&self, engine: &DatabaseEngine, name: &str, revision: u32) -> Option<&str> {
+        self.plans
+            .values()
+            .find(|plan| {
+                plan.lock()
+                    .and_then(|lock| lock.engines.get(engine))
+                    .is_some_and(|entries| {
+                        entries
+                            .iter()
+                            .any(|e| e.name == name && e.revision == revision)
+                    })
+            })
+            .map(Plan::name)
+    }
+
+    /// Which revision `requires = ["name"]` means: inside a locked plan,
+    /// the latest revision locked by that plan or its ancestors; otherwise
+    /// the current one.
+    fn resolve(&self, engine: &DatabaseEngine, releasing: Option<&str>, name: &str) -> String {
+        let mut plan = releasing.and_then(|p| self.plans.get(p));
+        let mut locked = None;
+        while let Some(p) = plan {
+            if let Some(entries) = p.lock().and_then(|l| l.engines.get(engine)) {
+                for entry in entries.iter().filter(|e| e.name == name) {
+                    locked = locked.max(Some(entry.revision));
+                }
+            }
+            plan = p.parent().and_then(|parent| self.plans.get(parent));
+        }
+        match locked {
+            Some(revision) => self.key_for(name, revision),
+            None => name.to_string(),
+        }
+    }
+
+    /// Start a new revision of a released change: copy `changes/<name>/` to
+    /// `changes/<name>@<revision>/`, bump `revision` in `changes/<name>/`,
+    /// and prefill its revert scripts with the previous deploy scripts (the
+    /// right revert for `CREATE OR REPLACE` objects). Returns the new
+    /// revision.
+    pub fn rework(&mut self, name: &str) -> Result<u32, BuildError> {
+        let change = self
+            .changes
+            .get(name)
+            .ok_or_else(|| BuildError::MissingRequirement {
+                from: "rework".to_string(),
+                requirement: name.to_string(),
+            })?;
+        let revision = change.revision();
+        let released = self
+            .engines()
+            .iter()
+            .any(|e| self.releasing_plan(e, name, revision).is_some());
+        let error = |message: String| BuildError::Config {
+            path: change.dir().join("change.toml"),
+            message,
+        };
+        if !released {
+            return Err(error(format!(
+                "`{name}` isn't in a locked plan yet, so edit it in place instead"
+            )));
+        }
+        let dir = change.dir().to_path_buf();
+        let frozen = self.root.join("changes").join(format!("{name}@{revision}"));
+        if frozen.exists() {
+            return Err(error(format!("{frozen:?} already exists")));
+        }
+
+        copy_dir(&dir, &frozen)?;
+        let toml_path = dir.join("change.toml");
+        let text =
+            std::fs::read_to_string(&toml_path).map_err(|e| BuildError::io(&toml_path, e))?;
+        let text = set_revision(&text, revision + 1);
+        std::fs::write(&toml_path, text).map_err(|e| BuildError::io(&toml_path, e))?;
+
+        // Previous deploy → new revert, for every script variant: `.sql`
+        // and `.<engine>.sql` (whose deploy may be the shared one).
+        let mut suffixes = BTreeSet::new();
+        for entry in std::fs::read_dir(&frozen).map_err(|e| BuildError::io(&frozen, e))? {
+            let file = entry
+                .map_err(|e| BuildError::io(&frozen, e))?
+                .file_name()
+                .to_string_lossy()
+                .into_owned();
+            if let Some(suffix) = file
+                .strip_prefix("deploy")
+                .or_else(|| file.strip_prefix("revert"))
+                .filter(|s| s.ends_with(".sql"))
+            {
+                suffixes.insert(suffix.to_string());
+            }
+        }
+        for suffix in suffixes {
+            let source = [format!("deploy{suffix}"), "deploy.sql".to_string()]
+                .into_iter()
+                .map(|f| frozen.join(f))
+                .find(|p| p.is_file());
+            let Some(source) = source else { continue };
+            let deploy =
+                std::fs::read_to_string(&source).map_err(|e| BuildError::io(&source, e))?;
+            let revert = dir.join(format!("revert{suffix}"));
+            let text = format!(
+                "-- Revert {name} to revision {revision}: its deploy script, which redefines\n\
+                 -- everything this revision changed. Edit if that's not the right revert.\n{deploy}"
+            );
+            std::fs::write(&revert, text).map_err(|e| BuildError::io(&revert, e))?;
+        }
+
+        *self = Self::load(&self.root)?;
+        Ok(revision + 1)
     }
 
     /// Lock a plan for every engine, writing `plan.lock`.

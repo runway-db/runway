@@ -587,3 +587,64 @@ async fn tokio_postgres_runs_on_a_multithreaded_runtime() {
     .unwrap();
     assert_eq!(entries, ["app:users", "app:posts"]);
 }
+
+#[test]
+fn revisions_apply_in_order_and_revert_one_at_a_time() {
+    let dir = project(&[
+        ("runway.toml", "name = \"app\"\nengines = [\"sqlite\"]\n"),
+        ("changes/view/change.toml", ""),
+        (
+            "changes/view/deploy.sql",
+            "CREATE VIEW v AS SELECT 1 AS x;\n",
+        ),
+        ("changes/view/revert.sql", "DROP VIEW v;\n"),
+        ("plans/v1/plan.toml", "targets = [\"view\"]\n"),
+    ]);
+    let root = dir.path();
+    Project::load(root).unwrap().lock_plan("v1").unwrap();
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    apply(&mut conn, &[&built(root)]).unwrap();
+
+    Project::load(root).unwrap().rework("view").unwrap();
+    write(
+        root,
+        "changes/view/deploy.sql",
+        "DROP VIEW v;\nCREATE VIEW v AS SELECT 2 AS x;\n",
+    );
+    // The prefilled revert is revision 1's deploy; SQLite needs a DROP first.
+    let revert = std::fs::read_to_string(root.join("changes/view/revert.sql")).unwrap();
+    assert!(revert.contains("CREATE VIEW v AS SELECT 1 AS x;"));
+    write(
+        root,
+        "changes/view/revert.sql",
+        &format!("DROP VIEW v;\n{revert}"),
+    );
+    let pkg = built(root);
+    assert_eq!(apply(&mut conn, &[&pkg]).unwrap(), ["app:view"]);
+    let x: i64 = conn.query_row("SELECT x FROM v", [], |r| r.get(0)).unwrap();
+    assert_eq!(x, 2);
+    let rows = history(&mut conn);
+    assert_eq!(
+        rows.iter()
+            .map(|r| (r.name.as_str(), r.revision))
+            .collect::<Vec<_>>(),
+        [("view", 1), ("v1", 0), ("view", 2)]
+    );
+
+    // Reverting revision 2 runs its revert (revision 1's deploy) only.
+    let entries = with(&mut conn, &[&pkg], options(), |m| {
+        m.blocking().revert("app", Some("@v1"))
+    })
+    .unwrap()
+    .entries;
+    assert_eq!(entries, ["app:view"]);
+    let x: i64 = conn.query_row("SELECT x FROM v", [], |r| r.get(0)).unwrap();
+    assert_eq!(x, 1);
+
+    // A fresh database runs every revision.
+    let mut fresh = rusqlite::Connection::open_in_memory().unwrap();
+    assert_eq!(
+        apply(&mut fresh, &[&pkg]).unwrap(),
+        ["app:view", "app:@v1", "app:view"]
+    );
+}

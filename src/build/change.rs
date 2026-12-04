@@ -105,18 +105,37 @@ impl std::fmt::Display for Requirement {
 #[derive(Clone, Debug)]
 pub struct Change {
     name: String,
+    frozen: bool,
     dir: PathBuf,
     descriptor: ChangeDescriptor,
 }
 
 impl Change {
+    /// Load `changes/<name>/`, or `changes/<name>@<revision>/`: a frozen
+    /// earlier revision, made by `runway rework`.
     pub(crate) fn load(dir: &Path) -> Result<Self, BuildError> {
-        let name = dir
+        let dir_name = dir
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        validate_name("change", &name)?;
         let path = dir.join("change.toml");
+        let (name, frozen) = match dir_name.rsplit_once('@') {
+            Some((name, revision)) => {
+                let revision =
+                    revision
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|r| *r > 0)
+                        .ok_or_else(|| BuildError::InvalidName {
+                            what: "change",
+                            name: dir_name.clone(),
+                            reason: "after `@` comes a revision number",
+                        })?;
+                (name.to_string(), Some(revision))
+            }
+            None => (dir_name.clone(), None),
+        };
+        validate_name("change", &name)?;
         let text = std::fs::read_to_string(&path).map_err(|e| BuildError::io(&path, e))?;
         let descriptor: ChangeDescriptor =
             toml::from_str(&text).map_err(|e| BuildError::Config {
@@ -129,8 +148,20 @@ impl Change {
                 message: "revision starts at 1".to_string(),
             });
         }
+        if let Some(revision) = frozen
+            && descriptor.revision != revision
+        {
+            return Err(BuildError::Config {
+                path,
+                message: format!(
+                    "the directory is `{dir_name}`, but revision is {}",
+                    descriptor.revision
+                ),
+            });
+        }
         let change = Self {
             name,
+            frozen: frozen.is_some(),
             dir: dir.to_path_buf(),
             descriptor,
         };
@@ -148,6 +179,21 @@ impl Change {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// `name`, or `name@revision` for a frozen earlier revision: the
+    /// directory name, and the key among a project's changes.
+    pub fn key(&self) -> String {
+        if self.frozen {
+            format!("{}@{}", self.name, self.descriptor.revision)
+        } else {
+            self.name.clone()
+        }
+    }
+
+    /// An earlier revision, kept in `changes/<name>@<revision>/`.
+    pub fn is_frozen(&self) -> bool {
+        self.frozen
     }
 
     pub fn revision(&self) -> u32 {
