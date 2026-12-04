@@ -575,17 +575,36 @@ impl<'p, A: Adapter> Migrator<'p, A> {
         let mut report = Report::default();
         let history = self.check_history(scope, &mut report).await?;
 
-        // Pending entries, with a shell row each.
-        let mut pending = Vec::new();
+        // Pending entries. Refuse what can't run before anything does.
+        let mut todo = Vec::new();
         for scoped in scope {
             for entry in scoped.entries() {
                 if is_applied(&history, scoped.name(), entry) {
                     continue;
                 }
-                let row = new_row(scoped, entry, Status::Pending, false, &self.options.runner);
-                let id = self.adapter.insert(&row).await?;
-                pending.push((scoped, entry, id));
+                if let SequenceEntry::Change { name, revision, .. } = entry {
+                    let change = scoped.engine.change(name, *revision).expect("loaded");
+                    let scripts = std::iter::once(&change.deploy).chain(change.verify.as_ref());
+                    if scripts
+                        .flat_map(|s| &s.steps)
+                        .any(|step| matches!(step.action(), Some(StepAction::Copy(_))))
+                    {
+                        return Err(MigrateError::Unsupported(format!(
+                            "{}: `{name}` has copy steps, which the Rust migrator doesn't support yet",
+                            scoped.name()
+                        )));
+                    }
+                }
+                todo.push((scoped, entry));
             }
+        }
+
+        // A shell row for each.
+        let mut pending = Vec::new();
+        for (scoped, entry) in todo {
+            let row = new_row(scoped, entry, Status::Pending, false, &self.options.runner);
+            let id = self.adapter.insert(&row).await?;
+            pending.push((scoped, entry, id));
         }
 
         for (scoped, entry, id) in pending {
