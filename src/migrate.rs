@@ -4,6 +4,8 @@
 //! The core is async. [`Migrator::blocking`] wraps it for sync adapters.
 
 pub mod adapter;
+#[cfg_attr(not(feature = "rusqlite"), allow(dead_code))]
+pub(crate) mod csv;
 
 use crate::DatabaseEngine;
 use crate::package::format::{Script, SequenceEntry, StepAction};
@@ -660,27 +662,13 @@ impl<'p, A: Adapter> Migrator<'p, A> {
         let mut report = Report::default();
         let history = self.check_history(scope, &mut report).await?;
 
-        // Pending entries. Refuse what can't run before anything does.
+        // Pending entries.
         let mut todo = Vec::new();
         for scoped in scope {
             for entry in scoped.entries() {
-                if is_applied(&history, scoped.name(), entry) {
-                    continue;
+                if !is_applied(&history, scoped.name(), entry) {
+                    todo.push((scoped, entry));
                 }
-                if let SequenceEntry::Change { name, revision, .. } = entry {
-                    let change = scoped.engine.change(name, *revision).expect("loaded");
-                    let scripts = std::iter::once(&change.deploy).chain(change.verify.as_ref());
-                    if scripts
-                        .flat_map(|s| &s.steps)
-                        .any(|step| matches!(step.action(), Some(StepAction::Copy(_))))
-                    {
-                        return Err(MigrateError::Unsupported(format!(
-                            "{}: `{name}` has copy steps, which the Rust migrator doesn't support yet",
-                            scoped.name()
-                        )));
-                    }
-                }
-                todo.push((scoped, entry));
             }
         }
 
@@ -986,10 +974,16 @@ impl<'p, A: Adapter> Migrator<'p, A> {
                         package: scoped.name().to_string(),
                         name,
                     })?,
-                Some(StepAction::Copy(_)) => {
-                    return Err(MigrateError::Unsupported(
-                        "copy steps aren't supported by the Rust migrator yet".to_string(),
-                    ));
+                Some(StepAction::Copy(copy)) => {
+                    let data = scoped
+                        .package
+                        .read_change_file(&engine, change, revision, &copy.file)
+                        .map_err(|e| fail(i, format!("can't read `{}`: {e}", copy.file)))?;
+                    self.adapter
+                        .copy(copy, &data)
+                        .await
+                        .map_err(|e| fail(i, e.to_string()))?;
+                    continue;
                 }
                 None => return Err(fail(i, "invalid step".to_string())),
             };

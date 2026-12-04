@@ -130,7 +130,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-The core is async: with `tokio-postgres`, use `TokioPostgresAdapter` and `migrator.apply(None).await`. Copy steps (`\copy`) aren't supported yet.
+The core is async: with `tokio-postgres`, use `TokioPostgresAdapter` and `migrator.apply(None).await`.
 
 ## Project Structure
 

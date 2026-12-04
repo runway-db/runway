@@ -132,6 +132,9 @@ fn write_engine(files: &mut PackageFiles, build: &EngineBuild) {
                 script("deploy", Some(&change.deploy));
                 script("revert", change.revert.as_ref());
                 script("verify", change.verify.as_ref());
+                for (path, bytes) in &change.data {
+                    files.insert(format!("{dir}/{path}"), bytes.clone());
+                }
             }
             Node::Plan(name) => {
                 let plan = &build.plans[name];

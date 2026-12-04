@@ -124,6 +124,8 @@ pub struct CompiledChange {
     pub verify: Option<Vec<Step>>,
     pub hash: String,
     pub revert_hash: Option<String>,
+    /// Data files read by copy steps, by path in the change directory.
+    pub data: BTreeMap<String, Vec<u8>>,
     /// Part of a locked plan.
     pub released: bool,
 }
@@ -433,7 +435,8 @@ impl Project {
         change: &Change,
         engine: &DatabaseEngine,
     ) -> Result<CompiledChange, BuildError> {
-        let compile = |kind: &str| -> Result<Option<Vec<Step>>, BuildError> {
+        let mut data = BTreeMap::new();
+        let mut compile = |kind: &str| -> Result<Option<Vec<Step>>, BuildError> {
             let Some(path) = change.script_path(kind, engine) else {
                 return Ok(None);
             };
@@ -443,13 +446,14 @@ impl Project {
                 .to_string_lossy()
                 .replace('\\', "/");
             let mut compiler = Compiler::new(engine.clone(), &self.root, self.config.vars.clone());
-            compiler
+            let steps = compiler
                 .compile_file(&path, &label)
-                .map(Some)
                 .map_err(|e| BuildError::Compile {
                     engine: engine.clone(),
                     source: Box::new(e),
-                })
+                })?;
+            data.append(&mut compiler.take_data());
+            Ok(Some(steps))
         };
         let deploy = compile("deploy")?.ok_or_else(|| BuildError::MissingDeployScript {
             change: change.name().to_string(),
@@ -470,6 +474,16 @@ impl Project {
         h.steps("deploy", Some(&deploy));
         h.steps("revert", revert.as_deref());
         h.steps("verify", verify.as_deref());
+        // Only changes with copy steps have data, so other hashes are as
+        // they were before copy support.
+        if !data.is_empty() {
+            h.field(b"data");
+            h.field(data.len().to_string().as_bytes());
+            for (path, bytes) in &data {
+                h.field(path.as_bytes());
+                h.field(bytes);
+            }
+        }
         let hash = h.finish();
 
         let revert_hash = revert.as_deref().map(revert_hash);
@@ -482,6 +496,7 @@ impl Project {
             verify,
             hash,
             revert_hash,
+            data,
             released: false,
         })
     }

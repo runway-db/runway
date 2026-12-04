@@ -62,6 +62,33 @@ Values come from `--set app_role=web` or `Options::vars`. Defaults go under
 `\set name value` line in a script, and an unquoted `:name`, are filled in at
 packaging time instead.
 
+## Loading data
+
+Seed and reference data goes in CSV files next to the change, loaded with
+psql's `\copy`:
+
+```sql
+-- changes/countries/deploy.sql
+BEGIN;
+CREATE TABLE countries (code text PRIMARY KEY, name text NOT NULL, note text);
+\copy countries (code, name, note) from 'data/countries.csv' with (format csv, header true)
+COMMIT;
+```
+
+The file ships in the package and is part of the change's hash. At run time,
+each engine uses its bulk path (`COPY … FROM STDIN` on Postgres, a prepared
+`INSERT` on SQLite), inside the script's transaction. Values are text, and the
+database casts them to the column types. An unquoted empty field is `NULL` and
+a quoted one (`""`) is an empty string; `null 'NA'` picks another marker.
+
+- Only `from` a file, in the change's directory. `format csv` and the column
+  list are required, so the script still runs in `psql` and the file's column
+  order is explicit.
+- Options: `header`, `delimiter`, `quote`, `null`, `encoding 'UTF8'`. Files
+  must be UTF-8.
+- Without `BEGIN` around it, the copy is wrapped in a transaction of its own,
+  so a bad row loads nothing. Errors name the file and line.
+
 ## Order independence: expand, then contract
 
 Most order problems come from two changes touching the same object without

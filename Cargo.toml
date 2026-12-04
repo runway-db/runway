@@ -55,7 +55,7 @@ generation = ["dep:sha2", "dep:toml", "dep:sqlparser"]
 rusqlite = ["dep:rusqlite"]
 bundled-sqlite = ["rusqlite", "rusqlite/bundled"]
 postgres = ["dep:postgres"]
-tokio-postgres = ["dep:tokio-postgres"]
+tokio-postgres = ["dep:tokio-postgres", "dep:futures-util", "dep:bytes"]
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
@@ -75,6 +75,8 @@ sqlparser = { version = "0.64", optional = true }
 rusqlite = { version = "0.38", optional = true }
 postgres = { version = "0.19", optional = true }
 tokio-postgres = { version = "0.7", optional = true }
+futures-util = { version = "0.3", default-features = false, features = ["sink"], optional = true }
+bytes = { version = "1", optional = true }
 clap = { version = "4.5", features = ["derive", "env"], optional = true }
 tabled = { version = "0.16", optional = true }
 env_logger = { version = "0.11", optional = true }

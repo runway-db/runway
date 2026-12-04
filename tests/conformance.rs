@@ -428,11 +428,8 @@ fn cases() -> Vec<(String, PathBuf, Case)> {
 }
 
 /// Cases the Rust client can't run yet, with the reason.
-fn skipped(name: &str) -> Option<&'static str> {
-    match name {
-        "copy_csv" => Some("copy steps aren't supported yet"),
-        _ => None,
-    }
+fn skipped(_name: &str) -> Option<&'static str> {
+    None
 }
 
 fn run_all(engine: &str, mut fresh: impl FnMut(&str) -> Db) {

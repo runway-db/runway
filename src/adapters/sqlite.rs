@@ -2,8 +2,9 @@
 
 use crate::DatabaseEngine;
 use crate::migrate::adapter::{
-    Adapter, DbError, DbResult, HistoryRow, LockError, LockInfo, NewRow, Status,
+    Adapter, CopyStep, DbError, DbResult, HistoryRow, LockError, LockInfo, NewRow, Status,
 };
+use crate::migrate::csv;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 use std::time::{Duration, Instant};
 
@@ -269,6 +270,44 @@ impl Adapter for SqliteAdapter<'_> {
 
     async fn execute(&mut self, sql: &str) -> DbResult<()> {
         self.conn.execute_batch(sql).map_err(DbError::new)
+    }
+
+    async fn copy(&mut self, step: &CopyStep, data: &[u8]) -> DbResult<()> {
+        let rows = csv::rows(step, data).map_err(DbError)?;
+        let placeholders = vec!["?"; step.columns.len()].join(", ");
+        let sql = format!(
+            "INSERT INTO {} ({}) VALUES ({placeholders})",
+            step.table,
+            step.columns.join(", ")
+        );
+        // Without a transaction, every row would commit on its own.
+        let own = self.conn.is_autocommit();
+        if own {
+            self.conn.execute_batch("BEGIN").map_err(DbError::new)?;
+        }
+        let result = (|| {
+            let mut insert = self.conn.prepare(&sql).map_err(DbError::new)?;
+            for row in &rows {
+                insert
+                    .execute(rusqlite::params_from_iter(&row.fields))
+                    .map_err(|e| {
+                        DbError(format!(
+                            "{} line {}: {}",
+                            step.file,
+                            row.line,
+                            DbError::new(e)
+                        ))
+                    })?;
+            }
+            Ok(())
+        })();
+        if own {
+            let end = if result.is_ok() { "COMMIT" } else { "ROLLBACK" };
+            let ended = self.conn.execute_batch(end).map_err(DbError::new);
+            result.and(ended)
+        } else {
+            result
+        }
     }
 
     async fn rollback_quietly(&mut self) {

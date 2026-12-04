@@ -1,6 +1,7 @@
 //! The database side of migrating: what an engine adapter provides.
 
 use crate::DatabaseEngine;
+pub use crate::package::format::CopyStep;
 use std::future::Future;
 use std::time::Duration;
 
@@ -217,6 +218,12 @@ pub trait Adapter: Send {
 
     /// Run one statement, exactly as given.
     fn execute(&mut self, sql: &str) -> impl Future<Output = DbResult<()>> + Send;
+
+    /// Load a copy step's CSV `data` into its table, inside the script's
+    /// transaction if one is open. Where the engine has no bulk path that
+    /// reads CSV itself, parse it with care for `NULL` (see the client
+    /// guide) and insert in a transaction of its own if none is open.
+    fn copy(&mut self, step: &CopyStep, data: &[u8]) -> impl Future<Output = DbResult<()>> + Send;
 
     /// End any open transaction, ignoring errors.
     fn rollback_quietly(&mut self) -> impl Future<Output = ()> + Send;

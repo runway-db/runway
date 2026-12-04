@@ -8,7 +8,10 @@
 //! - `\i path` / `\include path`: inline a file, relative to the project root;
 //! - `\ir path` / `\include_relative path`: inline a file, relative to the
 //!   current file;
-//! - `\set name value`: set a variable for the rest of the script.
+//! - `\set name value`: set a variable for the rest of the script;
+//! - `\copy table (columns) from 'file.csv' with (format csv, …)`: bulk-load
+//!   a CSV file from the change's directory, at run time (a copy step). The
+//!   file is shipped in the package and covered by the change's hash.
 //!
 //! Variables are interpolated outside strings, psql-style:
 //! - `:'name'` (a string literal) and `:"name"` (an identifier) are filled in
@@ -21,7 +24,7 @@
 //! step (directives and variables still apply).
 
 use crate::DatabaseEngine;
-use crate::package::format::{Quote, Source, Sql, SqlPart, Step};
+use crate::package::format::{CopyStep, Quote, Source, Sql, SqlPart, Step};
 use sqlparser::dialect::{Dialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect};
 use sqlparser::tokenizer::{Location, Token, TokenWithSpan, Tokenizer, Whitespace};
 use std::collections::BTreeMap;
@@ -71,6 +74,11 @@ pub struct Compiler<'a> {
     /// Set with `\set` in the script being compiled.
     set: BTreeMap<String, String>,
     stack: Vec<PathBuf>,
+    /// The directory of the first script compiled: `\copy` paths are
+    /// relative to it.
+    change_dir: Option<PathBuf>,
+    /// Data files read by `\copy`, by their path in the change directory.
+    data: BTreeMap<String, Vec<u8>>,
 }
 
 impl<'a> Compiler<'a> {
@@ -85,7 +93,15 @@ impl<'a> Compiler<'a> {
             defaults,
             set: BTreeMap::new(),
             stack: Vec::new(),
+            change_dir: None,
+            data: BTreeMap::new(),
         }
+    }
+
+    /// The data files `\copy` steps read so far, by path in the change
+    /// directory.
+    pub fn take_data(&mut self) -> BTreeMap<String, Vec<u8>> {
+        std::mem::take(&mut self.data)
     }
 
     /// Compile a script file. `label` is how the file appears in step sources.
@@ -108,6 +124,9 @@ impl<'a> Compiler<'a> {
         }
         self.stack.push(key);
         let dir = path.parent().unwrap_or(self.project_root).to_path_buf();
+        if self.change_dir.is_none() {
+            self.change_dir = Some(dir.clone());
+        }
         let result = self.compile_text(&text, label, &dir);
         self.stack.pop();
         result
@@ -377,6 +396,29 @@ impl<'a> Compiler<'a> {
         let (command, args) = body
             .split_once(char::is_whitespace)
             .map_or((body, ""), |(c, a)| (c, a.trim()));
+        if command == "copy" {
+            let copy = parse_copy(args).map_err(|m| err(CompileErrorKind::InvalidDirective(m)))?;
+            let change_dir = self.change_dir.clone().unwrap_or_else(|| dir.to_path_buf());
+            let file =
+                data_path(&copy.file).map_err(|m| err(CompileErrorKind::InvalidDirective(m)))?;
+            let path = change_dir.join(&file);
+            let bytes = std::fs::read(&path).map_err(|source| {
+                err(CompileErrorKind::Read {
+                    path: path.clone(),
+                    source,
+                })
+            })?;
+            self.data.insert(file.clone(), bytes);
+            steps.push(Step {
+                sql: None,
+                copy: Some(CopyStep { file, ..copy }),
+                source: Source {
+                    file: label.to_string(),
+                    line,
+                },
+            });
+            return Ok(());
+        }
         let args = parse_args(args).map_err(|m| err(CompileErrorKind::InvalidDirective(m)))?;
 
         match command {
@@ -427,13 +469,9 @@ impl<'a> Compiler<'a> {
                 self.set.insert(name.clone(), value.concat());
                 Ok(())
             }
-            "copy" => Err(err(CompileErrorKind::UnsupportedDirective {
-                command: command.to_string(),
-                hint: " yet; bulk loading is planned".to_string(),
-            })),
             _ => Err(err(CompileErrorKind::UnsupportedDirective {
                 command: command.to_string(),
-                hint: "; only \\i, \\ir and \\set are supported".to_string(),
+                hint: "; only \\i, \\ir, \\set and \\copy are supported".to_string(),
             })),
         }
     }
@@ -537,6 +575,225 @@ fn alone_on_line(tokens: &[TokenWithSpan], i: usize) -> bool {
 
 /// psql-style arguments: words separated by spaces, `'quoted'` with `''`
 /// for a quote.
+/// A `\copy` file's path inside the change directory, with `/` separators.
+fn data_path(file: &str) -> Result<String, String> {
+    let path = Path::new(file);
+    let parts: Vec<String> = path
+        .components()
+        .filter(|c| !matches!(c, std::path::Component::CurDir))
+        .map(|c| match c {
+            std::path::Component::Normal(p) => Ok(p.to_string_lossy().into_owned()),
+            _ => Err(format!(
+                "`\\copy` reads files inside the change's directory; `{file}` isn't a relative path there"
+            )),
+        })
+        .collect::<Result<_, _>>()?;
+    let joined = parts.join("/");
+    if matches!(
+        joined.as_str(),
+        "" | "change.json" | "deploy.json" | "revert.json" | "verify.json"
+    ) {
+        return Err(format!(
+            "`{file}` can't be a data file name; put data files under `data/`"
+        ));
+    }
+    Ok(joined)
+}
+
+#[derive(Debug, PartialEq)]
+enum CopyToken {
+    Word(String),
+    Str(String),
+    Open,
+    Close,
+    Comma,
+}
+
+fn copy_tokens(text: &str) -> Result<Vec<CopyToken>, String> {
+    let mut tokens = Vec::new();
+    let mut chars = text.chars().peekable();
+    while let Some(&c) = chars.peek() {
+        match c {
+            c if c.is_whitespace() => {
+                chars.next();
+            }
+            '(' | ')' | ',' => {
+                chars.next();
+                tokens.push(match c {
+                    '(' => CopyToken::Open,
+                    ')' => CopyToken::Close,
+                    _ => CopyToken::Comma,
+                });
+            }
+            '\'' => {
+                chars.next();
+                let mut value = String::new();
+                loop {
+                    match chars.next() {
+                        Some('\'') if chars.peek() == Some(&'\'') => {
+                            chars.next();
+                            value.push('\'');
+                        }
+                        Some('\'') => break,
+                        Some(ch) => value.push(ch),
+                        None => return Err("unterminated quoted string".to_string()),
+                    }
+                }
+                tokens.push(CopyToken::Str(value));
+            }
+            _ => {
+                // A word, verbatim: may hold "quoted" parts and dots.
+                let mut word = String::new();
+                let mut in_quotes = false;
+                while let Some(&ch) = chars.peek() {
+                    if !in_quotes && (ch.is_whitespace() || "(),'".contains(ch)) {
+                        break;
+                    }
+                    if ch == '"' {
+                        in_quotes = !in_quotes;
+                    }
+                    word.push(ch);
+                    chars.next();
+                }
+                if in_quotes {
+                    return Err("unterminated quoted identifier".to_string());
+                }
+                tokens.push(CopyToken::Word(word));
+            }
+        }
+    }
+    Ok(tokens)
+}
+
+const COPY_USAGE: &str = "expected `\\copy table (columns) from 'file.csv' with (format csv[, header true][, delimiter ','][, quote '\"'][, null ''])`";
+
+/// Parse the arguments of a `\copy` line: psql's syntax, restricted to what
+/// every engine can load (CSV from a file, with a column list).
+fn parse_copy(text: &str) -> Result<CopyStep, String> {
+    use CopyToken::*;
+    let mut tokens = copy_tokens(text)?.into_iter().peekable();
+    let usage = |what: &str| format!("{what}; {COPY_USAGE}");
+
+    let Some(Word(table)) = tokens.next() else {
+        return Err(usage("missing table name"));
+    };
+    if tokens.next() != Some(Open) {
+        return Err(usage(
+            "a column list is required, so the file's column order is explicit",
+        ));
+    }
+    let mut columns = Vec::new();
+    loop {
+        match tokens.next() {
+            Some(Word(column)) => columns.push(column),
+            _ => return Err(usage("invalid column list")),
+        }
+        match tokens.next() {
+            Some(Comma) => {}
+            Some(Close) => break,
+            _ => return Err(usage("invalid column list")),
+        }
+    }
+    match tokens.next() {
+        Some(Word(w)) if w.eq_ignore_ascii_case("from") => {}
+        Some(Word(w)) if w.eq_ignore_ascii_case("to") => {
+            return Err("only `\\copy … from` is supported".to_string());
+        }
+        _ => return Err(usage("expected `from`")),
+    }
+    let file = match tokens.next() {
+        Some(Str(file)) => file,
+        Some(Word(w))
+            if ["stdin", "stdout", "pstdin", "pstdout"]
+                .contains(&w.to_ascii_lowercase().as_str())
+                || w.eq_ignore_ascii_case("program") =>
+        {
+            return Err("`\\copy` must read from a file in the change's directory".to_string());
+        }
+        Some(Word(file)) => file,
+        _ => return Err(usage("expected a file name")),
+    };
+
+    if matches!(tokens.peek(), Some(Word(w)) if w.eq_ignore_ascii_case("with")) {
+        tokens.next();
+    }
+    let mut step = CopyStep {
+        table,
+        columns,
+        file,
+        format: String::new(),
+        header: false,
+        delimiter: ",".to_string(),
+        quote: "\"".to_string(),
+        null: String::new(),
+    };
+    if tokens.peek().is_some() {
+        if tokens.next() != Some(Open) {
+            return Err(usage("options go in parentheses"));
+        }
+        loop {
+            let Some(Word(name)) = tokens.next() else {
+                return Err(usage("expected an option name"));
+            };
+            let name = name.to_ascii_lowercase();
+            let value = match tokens.peek() {
+                Some(Word(_)) | Some(Str(_)) => match tokens.next() {
+                    Some(Word(v)) | Some(Str(v)) => Some(v),
+                    _ => unreachable!(),
+                },
+                _ => None,
+            };
+            let single = |v: Option<String>| -> Result<String, String> {
+                match v {
+                    Some(v) if v.chars().count() == 1 => Ok(v),
+                    _ => Err(format!("`{name}` takes a single character in quotes")),
+                }
+            };
+            match name.as_str() {
+                "format" => step.format = value.unwrap_or_default().to_ascii_lowercase(),
+                "header" => {
+                    step.header = match value.as_deref().map(str::to_ascii_lowercase).as_deref() {
+                        None | Some("true" | "on" | "1") => true,
+                        Some("false" | "off" | "0") => false,
+                        Some(other) => return Err(format!("unsupported `header {other}`")),
+                    }
+                }
+                "delimiter" => step.delimiter = single(value)?,
+                "quote" => step.quote = single(value)?,
+                "null" => step.null = value.ok_or_else(|| "`null` needs a value".to_string())?,
+                "encoding" => {
+                    let v = value
+                        .unwrap_or_default()
+                        .to_ascii_lowercase()
+                        .replace(['-', '_'], "");
+                    if v != "utf8" {
+                        return Err("data files must be UTF-8".to_string());
+                    }
+                }
+                other => return Err(format!("unsupported `\\copy` option `{other}`")),
+            }
+            match tokens.next() {
+                Some(Comma) => {}
+                Some(Close) => break,
+                _ => return Err(usage("invalid options")),
+            }
+        }
+    }
+    if let Some(extra) = tokens.next() {
+        return Err(usage(&format!("unexpected {extra:?}")));
+    }
+    if step.format != "csv" {
+        return Err(
+            "`\\copy` needs `format csv`: Runway loads CSV files only (psql's default is text)"
+                .to_string(),
+        );
+    }
+    if step.delimiter == step.quote {
+        return Err("`delimiter` and `quote` must differ".to_string());
+    }
+    Ok(step)
+}
+
 fn parse_args(text: &str) -> Result<Vec<String>, String> {
     let mut args = Vec::new();
     let mut chars = text.chars().peekable();
@@ -754,8 +1011,69 @@ mod tests {
             err.kind,
             CompileErrorKind::UnsupportedDirective { .. }
         ));
-        let err = try_compile(Postgres, "\\copy t from 'x.csv'", &[]).unwrap_err();
-        assert!(err.to_string().contains("planned"));
+    }
+
+    #[test]
+    fn copy_directives_become_copy_steps() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("data")).unwrap();
+        std::fs::write(dir.path().join("data/c.csv"), "code,name\r\nde,Germany\r\n").unwrap();
+        std::fs::write(
+            dir.path().join("deploy.sql"),
+            "BEGIN;\n\\copy \"Geo\".countries (code, \"Name\") FROM './data/c.csv' WITH (FORMAT csv, HEADER, NULL 'n''a', DELIMITER ',')\nCOMMIT;\n",
+        )
+        .unwrap();
+        let mut compiler = Compiler::new(Postgres, dir.path(), BTreeMap::new());
+        let steps = compiler
+            .compile_file(&dir.path().join("deploy.sql"), "changes/c/deploy.sql")
+            .unwrap();
+        let copy = steps[1].copy.as_ref().unwrap();
+        assert_eq!(copy.table, "\"Geo\".countries");
+        assert_eq!(copy.columns, ["code", "\"Name\""]);
+        assert_eq!(copy.file, "data/c.csv");
+        assert!(copy.header);
+        assert_eq!(copy.null, "n'a");
+        assert_eq!(steps[1].source.line, 2);
+        assert_eq!(steps.len(), 3);
+        let data = compiler.take_data();
+        assert_eq!(data["data/c.csv"], b"code,name\r\nde,Germany\r\n");
+    }
+
+    #[test]
+    fn copy_directives_are_checked() {
+        for (line, message) in [
+            ("\\copy t from 'x.csv' with (format csv)", "column list"),
+            ("\\copy t (a) to 'x.csv' with (format csv)", "only"),
+            (
+                "\\copy t (a) from stdin with (format csv)",
+                "file in the change",
+            ),
+            ("\\copy t (a) from 'x.csv'", "format csv"),
+            ("\\copy t (a) from 'x.csv' with (format text)", "format csv"),
+            (
+                "\\copy t (a) from '../x.csv' with (format csv)",
+                "relative path",
+            ),
+            (
+                "\\copy t (a) from '/x.csv' with (format csv)",
+                "relative path",
+            ),
+            (
+                "\\copy t (a) from 'x.csv' with (format csv, freeze)",
+                "freeze",
+            ),
+            (
+                "\\copy t (a) from 'x.csv' with (format csv, delimiter ';;')",
+                "single",
+            ),
+            (
+                "\\copy t (a) from 'missing.csv' with (format csv)",
+                "missing.csv",
+            ),
+        ] {
+            let err = try_compile(Postgres, line, &[]).unwrap_err().to_string();
+            assert!(err.contains(message), "{line}: {err}");
+        }
     }
 
     #[test]

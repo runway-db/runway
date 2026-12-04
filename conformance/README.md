@@ -24,7 +24,7 @@ The fastest start is usually copying a source project from an existing case into
 
 `packages/` built from `src/` is generated: don't edit it by hand. The `packages_match_their_sources` test fails if a package doesn't match its source. Clients only read `packages/` and never need the CLI.
 
-**Hand-written cases:** cases without `src/` have hand-written `packages/`, because they use features the CLI can't build yet: `copy_csv` (copy steps from `\copy`) and `revisions` (a change reworked to revision 2). Replace them with built ones once the CLI supports these.
+**Hand-written cases:** `revisions` has no `src/`; its `packages/` were written by hand before `runway rework` existed. Replace them with built ones when convenient.
 
 ## `case.json`
 

@@ -945,8 +945,10 @@ checksum = "7a2d987857b319362043e95f5353c0535c1f58eec5336fdfcf626430af7def58"
 name = "runway-db"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "clap",
  "env_logger",
+ "futures-util",
  "log",
  "postgres",
  "rusqlite",

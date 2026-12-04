@@ -45,6 +45,23 @@ pub(crate) const SELECT_HISTORY: &str = "SELECT id, package, name, revision, typ
     COALESCE(finished_at, created_at)::text
     FROM _runway_history ORDER BY id";
 
+/// `COPY … FROM STDIN` for a copy step. Postgres reads the CSV itself.
+fn copy_sql(step: &crate::migrate::adapter::CopyStep) -> String {
+    let literal = |v: &str| format!("'{}'", v.replace('\'', "''"));
+    format!(
+        "COPY {} ({}) FROM STDIN WITH (FORMAT csv, HEADER {}, DELIMITER {}, QUOTE {}, NULL {})",
+        step.table,
+        step.columns.join(", "),
+        step.header,
+        literal(&step.delimiter),
+        literal(&step.quote),
+        literal(&step.null),
+    )
+}
+
+/// Data is sent in chunks of this size.
+const COPY_CHUNK: usize = 64 * 1024;
+
 macro_rules! maybe_await {
     (sync, $e:expr) => {
         $e
@@ -272,6 +289,10 @@ macro_rules! postgres_adapter {
                 self.batch(sql).await
             }
 
+            async fn copy(&mut self, step: &CopyStep, data: &[u8]) -> DbResult<()> {
+                maybe_await!($mode, copy_in(&mut self.client, &copy_sql(step), data))
+            }
+
             async fn rollback_quietly(&mut self) {
                 // Postgres only warns when no transaction is open.
                 let _ = self.batch("ROLLBACK").await;
@@ -332,6 +353,7 @@ macro_rules! postgres_adapter {
 mod sync {
     use super::*;
     use crate::DatabaseEngine;
+    use crate::migrate::adapter::CopyStep;
     use crate::migrate::adapter::{
         Adapter, DbError, DbResult, HistoryRow, LockError, LockInfo, NewRow, SavedSettings, Status,
     };
@@ -339,6 +361,15 @@ mod sync {
     use postgres::error::SqlState;
     use postgres::types::ToSql;
     use std::time::Duration;
+
+    fn copy_in(client: &mut &mut postgres::Client, sql: &str, data: &[u8]) -> DbResult<()> {
+        use std::io::Write;
+        let mut writer = client.copy_in(sql).map_err(DbError::new)?;
+        for chunk in data.chunks(COPY_CHUNK) {
+            writer.write_all(chunk).map_err(DbError::new)?;
+        }
+        writer.finish().map(|_| ()).map_err(DbError::new)
+    }
 
     postgres_adapter!(
         /// A Postgres connection via the sync `postgres` crate.
@@ -352,6 +383,7 @@ mod sync {
 mod nonblocking {
     use super::*;
     use crate::DatabaseEngine;
+    use crate::migrate::adapter::CopyStep;
     use crate::migrate::adapter::{
         Adapter, DbError, DbResult, HistoryRow, LockError, LockInfo, NewRow, SavedSettings, Status,
     };
@@ -359,6 +391,25 @@ mod nonblocking {
     use tokio_postgres::SimpleQueryMessage;
     use tokio_postgres::error::SqlState;
     use tokio_postgres::types::ToSql;
+
+    async fn copy_in(client: &mut &tokio_postgres::Client, sql: &str, data: &[u8]) -> DbResult<()> {
+        use futures_util::SinkExt;
+        let sink = client
+            .copy_in::<_, bytes::Bytes>(sql)
+            .await
+            .map_err(DbError::new)?;
+        let mut sink = std::pin::pin!(sink);
+        for chunk in data.chunks(COPY_CHUNK) {
+            sink.send(bytes::Bytes::copy_from_slice(chunk))
+                .await
+                .map_err(DbError::new)?;
+        }
+        sink.as_mut()
+            .finish()
+            .await
+            .map(|_| ())
+            .map_err(DbError::new)
+    }
 
     postgres_adapter!(
         /// A Postgres connection via `tokio-postgres`. Drive its connection

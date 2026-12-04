@@ -600,6 +600,131 @@ async fn tokio_postgres_runs_on_a_multithreaded_runtime() {
     assert_eq!(entries, ["app:users", "app:posts"]);
 }
 
+/// A project whose one change bulk-loads `rows` rows with `\\copy`, from a
+/// script without `BEGIN`, so the client wraps the copy itself.
+fn copy_project(rows: usize, bad_row: Option<usize>) -> tempfile::TempDir {
+    let mut csv = String::from("id,label\n");
+    for i in 1..=rows {
+        if Some(i) == bad_row {
+            csv.push_str(&format!("{i},\n")); // NULL into a NOT NULL column
+        } else {
+            csv.push_str(&format!("{i},\"label, number {i}\"\n"));
+        }
+    }
+    let dir = project(&[
+        (
+            "runway.toml",
+            "name = \"bulk\"\nengines = [\"postgres\", \"sqlite\"]\n",
+        ),
+        ("changes/items/change.toml", ""),
+        (
+            "changes/items/deploy.sql",
+            "CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT NOT NULL);\n\\copy items (id, label) from 'data/items.csv' with (format csv, header true)\n",
+        ),
+        ("changes/items/revert.sql", "DROP TABLE items;\n"),
+    ]);
+    write(dir.path(), "changes/items/data/items.csv", &csv);
+    dir
+}
+
+#[test]
+fn copy_loads_rows_and_a_bad_row_loads_nothing() {
+    let dir = copy_project(2000, None);
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    apply(&mut conn, &[&built(dir.path())]).unwrap();
+    let (count, label): (i64, String) = conn
+        .query_row(
+            "SELECT count(*), max(label) FROM items WHERE id = 2000",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((count, label.as_str()), (1, "label, number 2000"));
+    assert_eq!(
+        conn.query_row("SELECT count(*) FROM items", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        2000
+    );
+
+    let dir = copy_project(100, Some(42));
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    let err = apply(&mut conn, &[&built(dir.path())]).unwrap_err();
+    let MigrateError::StepFailed(failure) = err else {
+        panic!("expected StepFailed, got {err:?}");
+    };
+    // Line 43: the header is line 1.
+    assert!(
+        failure.error.contains("data/items.csv line 43"),
+        "{}",
+        failure.error
+    );
+    assert!(conn.is_autocommit(), "the copy's own transaction is closed");
+    assert_eq!(
+        conn.query_row("SELECT count(*) FROM items", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn copy_data_is_packaged_and_hashed() {
+    let dir = copy_project(3, None);
+    let before = built(dir.path());
+    let engine = runway::DatabaseEngine::Sqlite;
+    let data = before
+        .read_change_file(&engine, "items", 1, "data/items.csv")
+        .unwrap();
+    assert!(data.starts_with(b"id,label\n1,"));
+    let hash = |p: &Package| {
+        p.engine(&engine)
+            .unwrap()
+            .change("items", 1)
+            .unwrap()
+            .manifest
+            .hash
+            .clone()
+    };
+
+    write(
+        dir.path(),
+        "changes/items/data/items.csv",
+        "id,label\n1,other\n",
+    );
+    assert_ne!(hash(&before), hash(&built(dir.path())));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+// The guard only makes Postgres tests take turns; nothing else awaits it.
+#[allow(clippy::await_holding_lock)]
+async fn tokio_postgres_copies_in_chunks() {
+    let Some(url) = pg_url() else { return };
+    let _turn = pg_turn();
+    let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let schema = format!("runway_test_tokio_copy_{}", std::process::id());
+    client
+        .batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE; CREATE SCHEMA {schema}; SET search_path TO {schema}"))
+        .await
+        .unwrap();
+    // About 150 KiB: more than one chunk.
+    let dir = copy_project(6000, None);
+    let pkg = built(dir.path());
+    let mut m = Migrator::new(runway::adapters::TokioPostgresAdapter::new(&client), [&pkg])
+        .with_options(options());
+    m.apply(None).await.unwrap();
+    let row = client
+        .query_one("SELECT count(*), max(id) FROM items", &[])
+        .await
+        .unwrap();
+    client
+        .batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .await
+        .unwrap();
+    assert_eq!((row.get::<_, i64>(0), row.get::<_, i32>(1)), (6000, 6000));
+}
+
 #[test]
 fn revisions_apply_in_order_and_revert_one_at_a_time() {
     let dir = project(&[
