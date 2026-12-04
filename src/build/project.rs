@@ -288,6 +288,9 @@ impl Project {
                     BuildError::Other(format!("Target change '{}' not found in project", target))
                 })?;
                 let change = Change::new(Arc::clone(change_inner), Arc::clone(&self.state));
+                if !change.enabled_for_engine(engine) {
+                    continue;
+                }
 
                 let hash = change.hash(engine).map_err(|source| BuildError::Change {
                     name: target.clone(),

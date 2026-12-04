@@ -95,6 +95,10 @@ pub(super) fn calculate_change_graph(
 
     for (name, inner) in changes {
         let change = Change::new(Arc::clone(inner), Arc::clone(state));
+        // Changes disabled for this engine are not part of its graph.
+        if !change.enabled_for_engine(engine) {
+            continue;
+        }
         change_node_idx.insert(name.clone(), dag.add_node(GraphNode::Change(change)));
     }
 
@@ -106,6 +110,9 @@ pub(super) fn calculate_change_graph(
     // Add edges for changes
     for change_inner in changes.values() {
         let change = Change::new(Arc::clone(change_inner), Arc::clone(state));
+        if !change.enabled_for_engine(engine) {
+            continue;
+        }
         let idx = change_node_idx[change.name()];
 
         // Handle reworks
@@ -119,7 +126,13 @@ pub(super) fn calculate_change_graph(
                     ));
                 }
             };
-            let predecessor_idx = change_node_idx[&parent_inner.name];
+            let predecessor_idx = *change_node_idx.get(&parent_inner.name).ok_or_else(|| {
+                ChangeGraphError::new_parent_disabled_for_engine_error(
+                    change.name(),
+                    predecessor,
+                    engine,
+                )
+            })?;
             let already_reworked = dag
                 .edges_directed(predecessor_idx, Direction::Outgoing)
                 .any(|edge| *edge.weight() == ChangeRelationship::Rework);
@@ -190,7 +203,11 @@ pub(super) fn calculate_change_graph(
             let target_change_inner = changes.get(target_name).ok_or_else(|| {
                 ChangeGraphError::new_missing_parent_error(plan.name(), target_name)
             })?;
-            let target_idx = change_node_idx[&target_change_inner.name];
+            // A plan may target changes that only exist for other engines.
+            let Some(&target_idx) = change_node_idx.get(&target_change_inner.name) else {
+                continue;
+            };
+
             dag.add_edge(target_idx, idx, ChangeRelationship::PlanTarget)
                 .map_err(|_| {
                     ChangeGraphError::new_cycle_error(plan.name(), &target_change_inner.name)

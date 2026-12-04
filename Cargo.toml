@@ -60,6 +60,11 @@ path = "tests/migration_targets.rs"
 required-features = ["build", "rusqlite"]
 
 [[test]]
+name = "engine_disabled"
+path = "tests/engine_disabled.rs"
+required-features = ["build"]
+
+[[test]]
 name = "embedding"
 path = "tests/embedding.rs"
 required-features = ["build", "rusqlite"]

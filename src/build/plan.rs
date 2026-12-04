@@ -210,6 +210,9 @@ impl Plan {
                         )),
                     })?;
             let change = super::Change::new(Arc::clone(change_inner), Arc::clone(state));
+            if !change.enabled_for_engine(engine) {
+                continue;
+            }
 
             let current_hash = change
                 .hash(engine)
@@ -302,6 +305,9 @@ impl Plan {
                 ),
             })?;
             let change = super::Change::new(Arc::clone(change_inner), Arc::clone(state));
+            if !change.enabled_for_engine(engine) {
+                continue;
+            }
 
             let hash = if let Some(lock) = self.lock() {
                 lock.engines
