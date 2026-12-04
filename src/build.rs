@@ -5,11 +5,12 @@ pub mod compile;
 pub(crate) mod error;
 pub mod plan;
 pub mod project;
+pub mod rebase;
 
 pub use change::{Change, Requirement};
 pub use error::{BuildError, validate_name};
 pub use plan::{LockEntry, Plan, PlanLock};
-pub use project::{EngineBuild, Node, Project, RequiresDefault};
+pub use project::{EngineBuild, Node, Project, RequiresDefault, revert_hash};
 
 use crate::package::writer;
 use std::path::Path;

@@ -4,6 +4,7 @@
 use crate::commands::ExecutableCommand;
 use crate::utils::url::{resolve_engine, sqlite_path};
 use clap::{Args, ValueEnum};
+use runway::build::rebase::plan_rebase;
 use runway::build::{Project, load_with_dependencies};
 use runway::migrate::adapter::{Adapter, HistoryRow, LockInfo, Status};
 use runway::migrate::{
@@ -64,12 +65,15 @@ enum Op {
     Resolve(String, String, bool),
     Status,
     Unlock,
+    Rebase { yes: bool, dry_run: bool },
 }
 
 enum Outcome {
     Report(Report),
     History(Vec<HistoryRow>),
     Unlocked(Option<LockInfo>),
+    /// Already reported.
+    Done,
 }
 
 impl Connection {
@@ -112,27 +116,119 @@ impl Connection {
         let engine = resolve_engine(self.engine.as_ref(), &self.url)?;
         let packages = self.packages()?;
         let op = op(packages[0].name());
+        let project = if self.path.join("runway.toml").is_file() {
+            Some(Project::load(&self.path).map_err(|e| e.to_string())?)
+        } else {
+            None
+        };
+        let context = Context {
+            project: project.as_ref(),
+            packages: &packages,
+            engine: &engine,
+        };
         match engine {
             DatabaseEngine::Sqlite => {
                 let mut conn = rusqlite::Connection::open(sqlite_path(&self.url))
                     .map_err(|e| format!("can't open SQLite database: {e}"))?;
                 let adapter = runway::adapters::SqliteAdapter::new(&mut conn);
-                run_op(Migrator::new(adapter, &packages).with_options(options), op)
+                run_op(
+                    Migrator::new(adapter, &packages).with_options(options),
+                    op,
+                    &context,
+                )
             }
             DatabaseEngine::Postgres => {
                 let mut client = postgres::Client::connect(&self.url, postgres::NoTls)
                     .map_err(|e| format!("can't connect to Postgres: {e}"))?;
                 let adapter = runway::adapters::PostgresAdapter::new(&mut client);
-                run_op(Migrator::new(adapter, &packages).with_options(options), op)
+                run_op(
+                    Migrator::new(adapter, &packages).with_options(options),
+                    op,
+                    &context,
+                )
             }
-            other => return Err(format!("{other} isn't supported yet")),
+            other => Err(format!("{other} isn't supported yet")),
         }
-        .map_err(|e| e.to_string())
     }
 }
 
-fn run_op<A: Adapter>(mut migrator: Migrator<'_, A>, op: Op) -> Result<Outcome, MigrateError> {
+struct Context<'a> {
+    project: Option<&'a Project>,
+    packages: &'a [Package],
+    engine: &'a DatabaseEngine,
+}
+
+fn run_op<A: Adapter>(
+    mut migrator: Migrator<'_, A>,
+    op: Op,
+    context: &Context<'_>,
+) -> Result<Outcome, String> {
     let mut m = migrator.blocking();
+    let fail = |e: MigrateError| e.to_string();
+    if let Op::Rebase { yes, dry_run } = op {
+        let Some(project) = context.project else {
+            return Err("rebase needs a project (with runway.toml), not a package".to_string());
+        };
+        let history = m.history().map_err(fail)?;
+        let plan = plan_rebase(project, &context.packages[0], context.engine, &history)?;
+        if plan.is_empty() {
+            println!("Nothing to rebase: every applied change matches the project");
+            return Ok(Outcome::Done);
+        }
+        println!(
+            "Modified since they were applied: {}",
+            plan.modified.join(", ")
+        );
+        println!("Rebase will revert, newest first:");
+        for revert in &plan.reverts {
+            let row = &revert.row;
+            let name = if row.is_plan {
+                format!("@{}", row.name)
+            } else {
+                format!("{}@{}", row.name, row.revision)
+            };
+            match &revert.source {
+                Some(source) => println!("  {name}  (revert script: {source})"),
+                None => println!("  {name}"),
+            }
+        }
+        println!("then apply the project again.");
+        println!("Revert scripts may drop data.");
+        if dry_run {
+            return Ok(Outcome::Done);
+        }
+        if !yes && !confirm()? {
+            return Err("rebase cancelled".to_string());
+        }
+        let reverted = m.rebase_revert(&plan.rows()).map_err(fail)?;
+        for entry in &reverted.entries {
+            println!("  reverted {entry}");
+        }
+        return m.apply(None).map(Outcome::Report).map_err(fail);
+    }
+    run_plain(m, op).map_err(fail)
+}
+
+/// Ask on the terminal; refuse when there's no terminal.
+fn confirm() -> Result<bool, String> {
+    use std::io::{BufRead, IsTerminal, Write};
+    if !std::io::stdin().is_terminal() {
+        return Err("not a terminal; pass --yes to rebase without confirming".to_string());
+    }
+    print!("Continue? [y/N] ");
+    std::io::stdout().flush().ok();
+    let mut line = String::new();
+    std::io::stdin()
+        .lock()
+        .read_line(&mut line)
+        .map_err(|e| e.to_string())?;
+    Ok(matches!(line.trim(), "y" | "Y" | "yes"))
+}
+
+fn run_plain<A: Adapter>(
+    mut m: runway::migrate::Blocking<'_, '_, A>,
+    op: Op,
+) -> Result<Outcome, MigrateError> {
     Ok(match op {
         Op::Apply(target) => Outcome::Report(m.apply(target.as_ref())?),
         Op::Baseline(target) => Outcome::Report(m.baseline(&target)?),
@@ -142,6 +238,7 @@ fn run_op<A: Adapter>(mut migrator: Migrator<'_, A>, op: Op) -> Result<Outcome, 
         }
         Op::Status => Outcome::History(m.history()?),
         Op::Unlock => Outcome::Unlocked(m.force_unlock()?),
+        Op::Rebase { .. } => unreachable!("handled by run_op"),
     })
 }
 
@@ -185,6 +282,7 @@ fn finish(result: Result<Outcome, String>, verb: &str) -> u8 {
             }
             0
         }
+        Ok(Outcome::Done) => 0,
         Ok(Outcome::Unlocked(held)) => {
             match held {
                 Some(info) => println!("Removed the lock held by {info}"),
@@ -357,5 +455,32 @@ impl ExecutableCommand for UnlockCommand {
         }
         let options = self.connection.options();
         finish(self.connection.run(options, |_| Op::Unlock), "")
+    }
+}
+
+/// Repair a development database after unreleased changes were edited:
+/// revert what was applied since the first edited change, then apply again
+#[derive(Args)]
+pub(crate) struct RebaseCommand {
+    #[command(flatten)]
+    connection: Connection,
+
+    /// Don't ask for confirmation
+    #[arg(long)]
+    yes: bool,
+
+    /// Show what would be reverted, and stop
+    #[arg(long)]
+    dry_run: bool,
+}
+
+impl ExecutableCommand for RebaseCommand {
+    fn run(&self) -> u8 {
+        let options = self.connection.options();
+        let result = self.connection.run(options, |_| Op::Rebase {
+            yes: self.yes,
+            dry_run: self.dry_run,
+        });
+        finish(result, "applied")
     }
 }

@@ -472,11 +472,7 @@ impl Project {
         h.steps("verify", verify.as_deref());
         let hash = h.finish();
 
-        let revert_hash = revert.as_deref().map(|steps| {
-            let mut h = FieldHasher::new("runway-revert-v2");
-            h.steps("revert", Some(steps));
-            h.finish()
-        });
+        let revert_hash = revert.as_deref().map(revert_hash);
 
         Ok(CompiledChange {
             name: change.name().to_string(),
@@ -1085,6 +1081,13 @@ fn verify_after(
             _ => None,
         })
         .collect()
+}
+
+/// The hash of a compiled revert script, as stored in `revert_hash`.
+pub fn revert_hash(steps: &[Step]) -> String {
+    let mut h = FieldHasher::new("runway-revert-v2");
+    h.steps("revert", Some(steps));
+    h.finish()
 }
 
 /// Hashes length-prefixed fields, so fields can't run together and collide.

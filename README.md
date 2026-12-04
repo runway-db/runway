@@ -93,7 +93,15 @@ runway rework active_users
 ```
 This keeps the released revision in `changes/active_users@1/`, bumps `changes/active_users/` to revision 2, and prefills its revert script with revision 1's deploy script. Fresh databases run every revision in order. Reverting revision 2 leaves revision 1 applied.
 
-### 9. Take Over From Another Tool
+### 9. Rebase a Development Database
+Unreleased changes can be edited in place. `up` never re-applies them on its own, since that means running revert scripts. When a database already has an edited change, rebase it explicitly:
+```bash
+runway rebase --url "sqlite://dev.db" --dry-run
+runway rebase --url "sqlite://dev.db"
+```
+It reverts everything applied since the first edited change, newest first, then applies the project again. Each revert script is found by the hash recorded when it was applied: the current script, or a version from git history. Released changes are never touched.
+
+### 10. Take Over From Another Tool
 For a database another tool (e.g. Sqitch) already migrated, record changes as applied without running them. Verify scripts run first to confirm the schema matches:
 ```bash
 runway baseline --url "postgres://…" --to create_users

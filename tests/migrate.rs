@@ -648,3 +648,108 @@ fn revisions_apply_in_order_and_revert_one_at_a_time() {
         ["app:view", "app:@v1", "app:view"]
     );
 }
+
+fn git(root: &Path, args: &[&str]) {
+    let status = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(status.status.success(), "{status:?}");
+}
+
+#[test]
+fn rebase_finds_old_revert_scripts_in_git() {
+    use runway::build::rebase::plan_rebase;
+    let dir = app();
+    let root = dir.path();
+    git(root, &["init", "-q"]);
+    git(root, &["add", "."]);
+    git(root, &["commit", "-q", "-m", "init"]);
+
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    apply(&mut conn, &[&built(root)]).unwrap();
+
+    // Edit users, revert script included, and commit.
+    write(
+        root,
+        "changes/users/deploy.sql",
+        "CREATE TABLE users (id int, name text);\n",
+    );
+    write(
+        root,
+        "changes/users/revert.sql",
+        "DROP TABLE IF EXISTS users;\n",
+    );
+    git(root, &["commit", "-q", "-am", "edit"]);
+
+    let project = Project::load(root).unwrap();
+    let pkg = built(root);
+    let err = apply(&mut conn, &[&pkg]).unwrap_err();
+    assert!(err.to_string().contains("runway rebase"), "{err}");
+
+    let rows = history(&mut conn);
+    let plan = plan_rebase(&project, &pkg, &runway::DatabaseEngine::Sqlite, &rows).unwrap();
+    assert_eq!(plan.modified, ["users"]);
+    let reverted: Vec<(&str, Option<&str>)> = plan
+        .reverts
+        .iter()
+        .map(|r| (r.row.name.as_str(), r.source.as_deref()))
+        .collect();
+    assert_eq!(reverted[0], ("posts", Some("current")));
+    assert_eq!(reverted[1].0, "users");
+    assert_ne!(
+        reverted[1].1,
+        Some("current"),
+        "the old revert came from git"
+    );
+
+    let report = with(&mut conn, &[&pkg], options(), |m| {
+        m.blocking().rebase_revert(&plan.rows())
+    })
+    .unwrap();
+    assert_eq!(report.entries, ["app:posts", "app:users"]);
+    assert_eq!(
+        apply(&mut conn, &[&pkg]).unwrap(),
+        ["app:users", "app:posts"]
+    );
+    conn.execute_batch("SELECT name FROM users").unwrap();
+
+    // Nothing left to rebase.
+    let rows = history(&mut conn);
+    assert!(
+        plan_rebase(&project, &pkg, &runway::DatabaseEngine::Sqlite, &rows)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn rebase_refuses_released_changes() {
+    use runway::build::rebase::plan_rebase;
+    let dir = app();
+    let root = dir.path();
+    write(root, "plans/v1/plan.toml", "targets = [\"users\"]\n");
+    Project::load(root).unwrap().lock_plan("v1").unwrap();
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    apply(&mut conn, &[&built(root)]).unwrap();
+
+    // Edit posts (unreleased) but pretend users' row differs too.
+    conn.execute(
+        "UPDATE _runway_history SET hash = 'x' WHERE name = 'users'",
+        [],
+    )
+    .unwrap();
+    let project = Project::load(root).unwrap();
+    let rows = history(&mut conn);
+    let err = plan_rebase(
+        &project,
+        &built(root),
+        &runway::DatabaseEngine::Sqlite,
+        &rows,
+    )
+    .unwrap_err();
+    assert!(err.contains("released"), "{err}");
+}

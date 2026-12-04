@@ -177,6 +177,16 @@ pub enum MigrateError {
     Database(#[from] DbError),
 }
 
+/// A history row for [`Migrator::rebase_revert`], with the revert steps
+/// whose hash matches the row's `revert_hash` (`None` for plan markers).
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct RebaseRevert {
+    pub id: i64,
+    pub package: String,
+    pub steps: Option<Vec<crate::package::format::Step>>,
+}
+
 /// A step that failed.
 #[derive(Debug, Error)]
 #[error(
@@ -211,6 +221,7 @@ pub struct Migrator<'p, A: Adapter> {
 }
 
 /// One package for the engine in use.
+#[derive(Clone, Copy)]
 struct Scoped<'p> {
     package: &'p Package,
     engine: &'p EnginePackage,
@@ -304,6 +315,80 @@ impl<'p, A: Adapter> Migrator<'p, A> {
         let token = self.lock().await?;
         let result = self.revert_locked(&scoped, target, &token).await;
         self.finish_run(&token, result).await
+    }
+
+    /// Revert specific history rows, in the order given (newest first),
+    /// with the given revert steps. For `runway rebase` only: not a stable
+    /// API, and apps should never rebase.
+    #[doc(hidden)]
+    pub async fn rebase_revert(&mut self, rows: &[RebaseRevert]) -> Result<Report, MigrateError> {
+        let scope = self.scope(None)?;
+        let involved: Vec<Scoped<'p>> = scope
+            .iter()
+            .filter(|s| rows.iter().any(|r| r.package == s.name()))
+            .copied()
+            .collect();
+        self.check_vars(&involved)?;
+        let token = self.lock().await?;
+        let result = self.rebase_revert_locked(&involved, rows, &token).await;
+        self.finish_run(&token, result).await
+    }
+
+    async fn rebase_revert_locked(
+        &mut self,
+        scope: &[Scoped<'p>],
+        rows: &[RebaseRevert],
+        token: &str,
+    ) -> Result<Report, MigrateError> {
+        let mut report = Report::default();
+        let history = self.adapter.history().await?;
+        // Check everything before reverting anything.
+        for wanted in rows {
+            let row = history.iter().find(|r| r.id == wanted.id);
+            if !row.is_some_and(|r| r.applied() && r.package == wanted.package) {
+                return Err(MigrateError::Unsupported(format!(
+                    "history row {} changed since the rebase was planned; run it again",
+                    wanted.id
+                )));
+            }
+            let row = row.expect("checked");
+            if !row.is_plan && wanted.steps.is_none() {
+                return Err(MigrateError::NoRevertScript {
+                    package: row.package.clone(),
+                    change: row.name.clone(),
+                });
+            }
+        }
+        for wanted in rows {
+            if !self.adapter.heartbeat(token).await? {
+                return Err(MigrateError::LockLost);
+            }
+            let row = history.iter().find(|r| r.id == wanted.id).expect("checked");
+            if let Some(steps) = &wanted.steps {
+                let scoped = scope
+                    .iter()
+                    .find(|s| s.name() == row.package)
+                    .expect("in scope");
+                let script = Script {
+                    steps: steps.clone(),
+                };
+                if let Err(e) = self
+                    .run_script(scoped, &row.name, row.revision, ScriptKind::Revert, &script)
+                    .await
+                {
+                    self.adapter.rollback_quietly().await;
+                    return Err(e);
+                }
+            }
+            self.adapter.mark_reverted(row.id).await?;
+            let label = if row.is_plan {
+                format!("@{}", row.name)
+            } else {
+                row.name.clone()
+            };
+            report.entries.push(format!("{}:{label}", row.package));
+        }
+        Ok(report)
     }
 
     /// Settle a row left `running` by an interrupted run.
@@ -957,6 +1042,11 @@ impl<A: Adapter> Blocking<'_, '_, A> {
 
     pub fn force_unlock(&mut self) -> Result<Option<LockInfo>, MigrateError> {
         block_on(self.0.force_unlock())
+    }
+
+    #[doc(hidden)]
+    pub fn rebase_revert(&mut self, rows: &[RebaseRevert]) -> Result<Report, MigrateError> {
+        block_on(self.0.rebase_revert(rows))
     }
 }
 

@@ -11,7 +11,8 @@ use crate::commands::init::InitCommand;
 use crate::commands::list::ListCommand;
 use crate::commands::lock::LockCommand;
 use crate::commands::migrate::{
-    BaselineCommand, DownCommand, ResolveCommand, StatusCommand, UnlockCommand, UpCommand,
+    BaselineCommand, DownCommand, RebaseCommand, ResolveCommand, StatusCommand, UnlockCommand,
+    UpCommand,
 };
 use crate::commands::package::PackageCommand;
 use crate::commands::rework::ReworkCommand;
@@ -73,6 +74,8 @@ pub(crate) enum Command {
     Resolve(ResolveCommand),
     /// Remove the migration lock
     Unlock(UnlockCommand),
+    /// Revert and re-apply edited unreleased changes (development databases)
+    Rebase(RebaseCommand),
 }
 
 impl ExecutableCommand for Command {
@@ -90,6 +93,7 @@ impl ExecutableCommand for Command {
             Command::Status(command) => command.run(),
             Command::Resolve(command) => command.run(),
             Command::Unlock(command) => command.run(),
+            Command::Rebase(command) => command.run(),
         }
     }
 }
