@@ -51,3 +51,62 @@ pub fn write(root: &Path, path: &str, contents: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, contents).unwrap();
 }
+
+/// The Postgres server for this test binary: `DATABASE_URL` if it's set, or
+/// else, with the `integration-tests` feature, a container started on first
+/// use and removed when the binary exits. `None` means skip.
+pub fn postgres_url() -> Option<String> {
+    if let Some(url) = std::env::var("DATABASE_URL")
+        .ok()
+        .filter(|u| u.starts_with("postgres"))
+    {
+        return Some(url);
+    }
+    container::url()
+}
+
+#[cfg(not(feature = "integration-tests"))]
+mod container {
+    pub fn url() -> Option<String> {
+        None
+    }
+}
+
+#[cfg(feature = "integration-tests")]
+mod container {
+    use std::sync::{Mutex, OnceLock};
+    use testcontainers_modules::postgres::Postgres;
+    use testcontainers_modules::testcontainers::runners::SyncRunner;
+    use testcontainers_modules::testcontainers::{Container, ImageExt};
+
+    static CONTAINER: Mutex<Option<Container<Postgres>>> = Mutex::new(None);
+    static URL: OnceLock<String> = OnceLock::new();
+
+    /// The test harness never drops statics, so remove the container at exit.
+    extern "C" fn remove() {
+        if let Ok(mut container) = CONTAINER.lock() {
+            container.take();
+        }
+    }
+
+    pub fn url() -> Option<String> {
+        let url = URL.get_or_init(|| {
+            let container = Postgres::default()
+                .with_user("runway")
+                .with_password("runway")
+                .with_db_name("runway")
+                .with_tag("18-alpine")
+                .start()
+                .expect("starting a Postgres container (is Docker or Podman running?)");
+            let url = format!(
+                "postgres://runway:runway@{}:{}/runway",
+                container.get_host().unwrap(),
+                container.get_host_port_ipv4(5432).unwrap()
+            );
+            *CONTAINER.lock().unwrap() = Some(container);
+            unsafe { libc::atexit(remove) };
+            url
+        });
+        Some(url.clone())
+    }
+}

@@ -155,6 +155,12 @@ The integration tests need the build and driver features:
 cargo test --features full
 ```
 
+The Postgres tests use the server in `DATABASE_URL` if it's set, and skip otherwise. Add the `integration-tests` feature to have them start a `postgres:18` container instead (Docker, or Podman through `DOCKER_HOST`):
+
+```bash
+cargo test --features full,integration-tests
+```
+
 ## License
 
 MIT OR Apache-2.0

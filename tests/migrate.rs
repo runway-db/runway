@@ -1,4 +1,5 @@
-//! The migrator, end to end. SQLite always; Postgres when DATABASE_URL is set.
+//! The migrator, end to end. SQLite always; Postgres when DATABASE_URL is set,
+//! or in a container with the `integration-tests` feature.
 
 mod common;
 
@@ -444,9 +445,7 @@ fn dev_packages_can_be_refused_once_a_plan_is_applied() {
 // --- Postgres --------------------------------------------------------------
 
 fn pg_url() -> Option<String> {
-    std::env::var("DATABASE_URL")
-        .ok()
-        .filter(|u| u.starts_with("postgres"))
+    common::postgres_url()
 }
 
 /// The migration lock is database-wide, so Postgres tests take turns.
@@ -477,7 +476,7 @@ fn rand_suffix() -> u64 {
 #[test]
 fn postgres_apply_fail_revert() {
     let Some(url) = pg_url() else {
-        eprintln!("DATABASE_URL not set; skipping");
+        eprintln!("no Postgres (DATABASE_URL or integration-tests); skipping");
         return;
     };
     let _turn = pg_turn();

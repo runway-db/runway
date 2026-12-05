@@ -1,9 +1,12 @@
 //! The shared conformance suite in `conformance/cases/`, which every client
 //! library runs. See `conformance/README.md` for the case format.
 //!
-//! SQLite always; Postgres when DATABASE_URL is set. Each case runs on a fresh
+//! SQLite always; Postgres when DATABASE_URL is set, or in a container with the
+//! `integration-tests` feature. Each case runs on a fresh
 //! database (a fresh schema on Postgres). Every failure is collected, so one
 //! run reports them all.
+
+mod common;
 
 use runway::Package;
 use runway::adapters::{PostgresAdapter, SqliteAdapter};
@@ -475,11 +478,8 @@ fn conformance_sqlite() {
 
 #[test]
 fn conformance_postgres() {
-    let Some(url) = std::env::var("DATABASE_URL")
-        .ok()
-        .filter(|u| u.starts_with("postgres"))
-    else {
-        eprintln!("DATABASE_URL not set; skipping");
+    let Some(url) = common::postgres_url() else {
+        eprintln!("no Postgres (DATABASE_URL or integration-tests); skipping");
         return;
     };
     run_all("postgres", |name| {

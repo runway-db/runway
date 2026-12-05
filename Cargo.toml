@@ -19,6 +19,7 @@ name = "runway"
 
 # Integration tests need the build and adapter features. Run them with:
 #   cargo test --features full
+# and add `integration-tests` to run the Postgres tests in a container.
 [[test]]
 name = "build"
 path = "tests/build.rs"
@@ -56,12 +57,17 @@ rusqlite = ["dep:rusqlite"]
 bundled-sqlite = ["rusqlite", "rusqlite/bundled"]
 postgres = ["dep:postgres"]
 tokio-postgres = ["dep:tokio-postgres", "dep:futures-util", "dep:bytes"]
+# Postgres tests start their own server in a container (Docker or Podman via
+# DOCKER_HOST) when DATABASE_URL isn't set. Without it they skip.
+integration-tests = []
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 env_logger = "0.11"
 tempfile = "3"
 test-log = "0.2"
+testcontainers-modules = { version = "0.15", features = ["postgres", "blocking"] }
+libc = "0.2"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
