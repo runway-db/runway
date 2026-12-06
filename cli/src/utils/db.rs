@@ -178,3 +178,15 @@ const POSTGRES_SCHEMA: &[&str] = &[
        AND nspname NOT LIKE 'pg\\_temp%' AND nspname NOT LIKE 'pg\\_toast\\_temp%'",
     "SELECT 'extension', extname, extversion FROM pg_extension",
 ];
+
+/// Parses `--engine`, listing the engines in `--help`.
+pub fn engine_parser() -> impl clap::builder::TypedValueParser<Value = runway::DatabaseEngine> {
+    use clap::builder::{PossibleValue, PossibleValuesParser, TypedValueParser};
+    PossibleValuesParser::new([
+        PossibleValue::new("postgres").alias("postgresql"),
+        PossibleValue::new("sqlite"),
+        PossibleValue::new("mssql").alias("sqlserver"),
+        PossibleValue::new("mysql").alias("mariadb"),
+    ])
+    .map(|s| s.parse().expect("a listed engine"))
+}

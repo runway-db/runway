@@ -28,7 +28,7 @@ pub(crate) struct Connection {
     packages: Vec<PathBuf>,
 
     /// Database engine (inferred from the URL scheme if omitted)
-    #[arg(short, long)]
+    #[arg(short, long, value_parser = crate::utils::db::engine_parser())]
     engine: Option<DatabaseEngine>,
 
     /// Database URL, e.g. `postgres://user@host/db` or `sqlite://dev.db`

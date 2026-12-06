@@ -2035,11 +2035,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "runway-cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "env_logger",
+ "log",
+ "postgres",
+ "runway-db",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tabled",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
 name = "runway-db"
 version = "0.1.0"
 dependencies = [
  "bytes",
- "clap",
  "env_logger",
  "futures-util",
  "libc",
@@ -2050,7 +2066,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "sqlparser",
- "tabled",
  "tempfile",
  "test-log",
  "testcontainers-modules",

@@ -31,8 +31,10 @@ Runway scans your `changes/` and `plans/` directories, analyzes the `requires` f
 ## Installation
 
 ```bash
-cargo install --path . --features cli
+cargo install runway-cli
 ```
+
+That installs the `runway` command. From a checkout, use `cargo install --path cli`. The library is the separate `runway-db` crate (imported as `runway`).
 
 ## CLI Usage
 
@@ -150,16 +152,16 @@ If your deploy role is itself named `runway`, Postgres's default `search_path` (
 
 ## Development
 
-The integration tests need the build and driver features:
+The repository is a workspace: the `runway-db` library at the root and the `runway-cli` command in `cli/`. The integration tests need the build and driver features:
 
 ```bash
-cargo test --features full
+cargo test --workspace --features full
 ```
 
 The Postgres tests use the server in `DATABASE_URL` if it's set, and skip otherwise. Add the `integration-tests` feature to have them start a `postgres:18` container instead (Docker, or Podman through `DOCKER_HOST`):
 
 ```bash
-cargo test --features full,integration-tests
+cargo test --workspace --features full,integration-tests
 ```
 
 ## License

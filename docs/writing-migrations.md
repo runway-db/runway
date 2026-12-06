@@ -231,7 +231,7 @@ jobs:
         with:
           fetch-depth: 0          # check --base needs the base branch's history
       - name: Install runway
-        run: cargo install runway-db --features cli   # or download a release binary
+        run: cargo install runway-cli   # or download a release binary
       - name: Check migrations
         env:
           DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres

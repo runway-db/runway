@@ -7,12 +7,12 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/runway-db/runway"
 readme = "README.md"
 keywords = ["database", "migration", "sql", "postgres", "sqlite"]
-categories = ["database", "command-line-utilities", "development-tools"]
+categories = ["database", "development-tools"]
+exclude = ["cli/"]
 
-[[bin]]
-name = "runway"
-path = "cli/main.rs"
-required-features = ["cli"]
+# The `runway` command is the runway-cli package in cli/.
+[workspace]
+members = ["cli"]
 
 [lib]
 name = "runway"
@@ -24,11 +24,6 @@ name = "runway"
 name = "build"
 path = "tests/build.rs"
 required-features = ["build"]
-
-[[test]]
-name = "cli"
-path = "tests/cli.rs"
-required-features = ["cli", "build"]
 
 [[test]]
 name = "conformance"
@@ -48,10 +43,7 @@ required-features = ["build"]
 [features]
 default = []
 build = ["generation"]
-# The CLI ships with every supported driver, and a bundled SQLite so the binary
-# doesn't depend on the system's libsqlite3.
-cli = ["generation", "dep:clap", "dep:tabled", "dep:env_logger", "rusqlite", "postgres", "bundled-sqlite"]
-full = ["rusqlite", "postgres", "tokio-postgres", "cli", "build"]
+full = ["rusqlite", "postgres", "tokio-postgres", "build"]
 generation = ["dep:sha2", "dep:toml", "dep:sqlparser"]
 rusqlite = ["dep:rusqlite"]
 bundled-sqlite = ["rusqlite", "rusqlite/bundled"]
@@ -83,6 +75,3 @@ postgres = { version = "0.19", optional = true }
 tokio-postgres = { version = "0.7", optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["sink"], optional = true }
 bytes = { version = "1", optional = true }
-clap = { version = "4.5", features = ["derive", "env"], optional = true }
-tabled = { version = "0.16", optional = true }
-env_logger = { version = "0.11", optional = true }

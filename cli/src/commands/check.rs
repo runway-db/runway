@@ -138,7 +138,7 @@ pub(crate) struct TestCommand {
     path: PathBuf,
 
     /// Database engine (inferred from the URL scheme if omitted)
-    #[arg(short, long)]
+    #[arg(short, long, value_parser = crate::utils::db::engine_parser())]
     engine: Option<DatabaseEngine>,
 
     /// Database URL
@@ -184,7 +184,7 @@ pub(crate) struct CheckCommand {
     base: Option<String>,
 
     /// Database engine (default: the URL's, or the project's only engine)
-    #[arg(short, long)]
+    #[arg(short, long, value_parser = crate::utils::db::engine_parser())]
     engine: Option<DatabaseEngine>,
 
     /// A database server to create scratch databases on (Postgres; SQLite

@@ -11,7 +11,7 @@ pub(crate) struct InitCommand {
     path: Option<PathBuf>,
 
     /// Database engines the project targets (repeat or comma-separate, e.g. `-e postgres,sqlite`)
-    #[arg(short, long = "engine", required = true, value_delimiter = ',')]
+    #[arg(short, long = "engine", required = true, value_delimiter = ',', value_parser = crate::utils::db::engine_parser())]
     engines: Vec<DatabaseEngine>,
 
     /// The project's name, which identifies its changes in history and in
