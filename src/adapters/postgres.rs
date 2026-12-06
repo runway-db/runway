@@ -3,6 +3,14 @@
 //! Both adapters run the same SQL; a macro generates them from one body.
 //! Script steps use the simple query protocol (`batch_execute`), so text is
 //! sent exactly as written.
+//!
+//! Runway's tables live in their own schema, `runway` by default, so roles
+//! granted access to the app's schemas (e.g. through `ALTER DEFAULT
+//! PRIVILEGES`) can't reach them. Deploying one package into several schemas
+//! takes a history schema per deployment (`history_schema`).
+//!
+//! In the adapter's own SQL, `_runway_history` and `_runway_lock` are
+//! qualified with the history schema when run; script steps never are.
 
 /// `pg_advisory_lock` key: "RUNWAY" in ASCII.
 pub(crate) const LOCK_KEY: i64 = 0x5255_4E57_4159_0000;
@@ -26,7 +34,7 @@ CREATE TABLE IF NOT EXISTS _runway_history (
     runner             TEXT        NOT NULL,
     baseline           BOOLEAN     NOT NULL DEFAULT false
 );
-CREATE INDEX IF NOT EXISTS _runway_history_entry ON _runway_history (package, name, revision);
+CREATE INDEX IF NOT EXISTS runway_history_entry ON _runway_history (package, name, revision);
 CREATE TABLE IF NOT EXISTS _runway_lock (
     id            INTEGER     PRIMARY KEY CHECK (id = 1),
     token         TEXT        NOT NULL,
@@ -62,6 +70,51 @@ fn copy_sql(step: &crate::migrate::adapter::CopyStep) -> String {
 /// Data is sent in chunks of this size.
 const COPY_CHUNK: usize = 64 * 1024;
 
+/// The default schema for Runway's tables.
+pub const DEFAULT_HISTORY_SCHEMA: &str = "runway";
+
+fn quote_ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+fn quote_literal(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+/// Qualify Runway's table names in the adapter's own SQL with `schema`.
+/// (No other name in that SQL contains them.)
+fn qualify(sql: &str, schema: &str) -> String {
+    let schema = quote_ident(schema);
+    sql.replace("_runway_history", &format!("{schema}._runway_history"))
+        .replace("_runway_lock", &format!("{schema}._runway_lock"))
+}
+
+/// Revoke every privilege on Runway's tables (and the history id sequence)
+/// held by anyone but their owner, `PUBLIC` included.
+fn revoke_sql(schema: &str) -> String {
+    format!(
+        "DO $runway$
+DECLARE r record;
+BEGIN
+  FOR r IN
+    SELECT DISTINCT c.oid::regclass AS rel,
+           CASE c.relkind WHEN 'S' THEN 'SEQUENCE' ELSE 'TABLE' END AS kind,
+           CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(a.grantee)) END AS who
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    CROSS JOIN LATERAL aclexplode(c.relacl) a
+    WHERE n.nspname = {schema}
+      AND c.relname IN ('_runway_history', '_runway_lock', '_runway_history_id_seq')
+      AND a.grantee <> c.relowner
+  LOOP
+    EXECUTE format('REVOKE ALL ON %s %s FROM %s', r.kind, r.rel, r.who);
+  END LOOP;
+END
+$runway$",
+        schema = quote_literal(schema)
+    )
+}
+
 macro_rules! maybe_await {
     (sync, $e:expr) => {
         $e
@@ -76,15 +129,95 @@ macro_rules! postgres_adapter {
         $(#[$meta])*
         pub struct $name<'c> {
             client: $client,
+            schema: String,
+            restrict: bool,
+            warned: bool,
         }
 
         impl<'c> $name<'c> {
+            /// An adapter keeping Runway's tables in the `runway` schema.
             pub fn new(client: $client) -> Self {
-                Self { client }
+                Self {
+                    client,
+                    schema: DEFAULT_HISTORY_SCHEMA.to_string(),
+                    restrict: false,
+                    warned: false,
+                }
+            }
+
+            /// Keep Runway's tables in `schema` instead (created if missing).
+            /// Give each deployment of a package its own: two deployments
+            /// sharing a schema share one history.
+            pub fn history_schema(mut self, schema: impl Into<String>) -> Self {
+                self.schema = schema.into();
+                self
+            }
+
+            /// Whenever the tables are opened, revoke every privilege on them
+            /// held by roles other than their owner, `PUBLIC` included. For
+            /// history kept in a schema other roles can use.
+            pub fn restrict_history(mut self, restrict: bool) -> Self {
+                self.restrict = restrict;
+                self
+            }
+
+            /// Create the schema and tables if needed. Refuses to start a new
+            /// history while an existing one is visible in another schema.
+            async fn ensure_tables(&mut self) -> DbResult<()> {
+                let row = maybe_await!(
+                    $mode,
+                    self.client.query_one(
+                        "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1),
+                                to_regclass(format('%I._runway_history', $1::text)) IS NOT NULL,
+                                (SELECT n.nspname::text FROM pg_class c
+                                 JOIN pg_namespace n ON n.oid = c.relnamespace
+                                 WHERE c.oid = to_regclass('_runway_history')),
+                                current_user = $1
+                                    AND current_setting('search_path') LIKE '%$user%'",
+                        &[&self.schema],
+                    )
+                )
+                .map_err(DbError::new)?;
+                let (schema_exists, ours, elsewhere, clash): (bool, bool, Option<String>, bool) =
+                    (row.get(0), row.get(1), row.get(2), row.get(3));
+                if clash && !self.warned {
+                    self.warned = true;
+                    log::warn!(
+                        "the history schema `{s}` has the name of the current role, so with \
+                         \"$user\" on the search_path, unqualified tables the migrations create \
+                         go into `{s}` as well; choose another history schema, or set the \
+                         role's search_path",
+                        s = self.schema
+                    );
+                }
+                if let Some(other) = elsewhere.filter(|o| !ours && *o != self.schema) {
+                    return Err(DbError(format!(
+                        "Runway's history is in schema `{other}`, but this run keeps it in \
+                         `{schema}`. Move it (`ALTER TABLE {o}._runway_history SET SCHEMA {s}; \
+                         ALTER TABLE {o}._runway_lock SET SCHEMA {s};`) or use `{other}` as \
+                         the history schema.",
+                        schema = self.schema,
+                        o = quote_ident(&other),
+                        s = quote_ident(&self.schema),
+                    )));
+                }
+                if !schema_exists {
+                    // Only when missing: CREATE SCHEMA needs a privilege that
+                    // a role using an existing schema may not have.
+                    let sql = format!("CREATE SCHEMA IF NOT EXISTS {}", quote_ident(&self.schema));
+                    maybe_await!($mode, self.client.batch_execute(&sql)).map_err(DbError::new)?;
+                }
+                self.batch(CREATE_TABLES).await?;
+                if self.restrict {
+                    let sql = revoke_sql(&self.schema);
+                    maybe_await!($mode, self.client.batch_execute(&sql)).map_err(DbError::new)?;
+                }
+                Ok(())
             }
 
             async fn read_lock(&mut self) -> DbResult<Option<LockInfo>> {
-                let row = maybe_await!($mode, self.client.query_opt(SELECT_LOCK, &[]))
+                let sql = qualify(SELECT_LOCK, &self.schema);
+                let row = maybe_await!($mode, self.client.query_opt(&sql, &[]))
                     .map_err(DbError::new)?;
                 Ok(row.map(|r| LockInfo {
                     token: r.get(0),
@@ -97,7 +230,8 @@ macro_rules! postgres_adapter {
             }
 
             async fn batch(&mut self, sql: &str) -> DbResult<()> {
-                maybe_await!($mode, self.client.batch_execute(sql)).map_err(DbError::new)
+                let sql = qualify(sql, &self.schema);
+                maybe_await!($mode, self.client.batch_execute(&sql)).map_err(DbError::new)
             }
 
             async fn exec(
@@ -105,7 +239,8 @@ macro_rules! postgres_adapter {
                 sql: &str,
                 params: &[&(dyn ToSql + Sync)],
             ) -> DbResult<u64> {
-                maybe_await!($mode, self.client.execute(sql, params)).map_err(DbError::new)
+                let sql = qualify(sql, &self.schema);
+                maybe_await!($mode, self.client.execute(&sql, params)).map_err(DbError::new)
             }
         }
 
@@ -133,14 +268,14 @@ macro_rules! postgres_adapter {
                     .await?;
                 if let Err(e) = locked {
                     if e.code() == Some(&SqlState::LOCK_NOT_AVAILABLE) {
-                        let _ = self.batch(CREATE_TABLES).await;
+                        let _ = self.ensure_tables().await;
                         return Err(LockError::Held(self.read_lock().await.ok().flatten()));
                     }
                     return Err(DbError::new(e).into());
                 }
 
                 let result: Result<(), LockError> = async {
-                    self.batch(CREATE_TABLES).await?;
+                    self.ensure_tables().await?;
                     // We hold the session lock, so any row's owner is gone.
                     if let Some(stale) = self.read_lock().await? {
                         log::warn!("removing a stale migration lock held by {stale}");
@@ -187,11 +322,12 @@ macro_rules! postgres_adapter {
             }
 
             async fn create_tables(&mut self) -> DbResult<()> {
-                self.batch(CREATE_TABLES).await
+                self.ensure_tables().await
             }
 
             async fn history(&mut self) -> DbResult<Vec<HistoryRow>> {
-                let rows = maybe_await!($mode, self.client.query(SELECT_HISTORY, &[]))
+                let sql = qualify(SELECT_HISTORY, &self.schema);
+                let rows = maybe_await!($mode, self.client.query(&sql, &[]))
                     .map_err(DbError::new)?;
                 rows.iter()
                     .map(|r| {
@@ -223,10 +359,8 @@ macro_rules! postgres_adapter {
                 let done = row.status == Status::Success;
                 let revision = row.revision as i32;
                 let kind = if row.is_plan { "plan" } else { "change" };
-                let r = maybe_await!(
-                    $mode,
-                    self.client.query_one(
-                        "INSERT INTO _runway_history
+                let sql = qualify(
+                    "INSERT INTO _runway_history
                          (package, name, revision, type, hash, revert_hash, status, runner,
                           baseline, started_at, finished_at, execution_time_ms)
                          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9,
@@ -234,6 +368,12 @@ macro_rules! postgres_adapter {
                                  CASE WHEN $10 THEN now() END,
                                  CASE WHEN $10 THEN 0 END)
                          RETURNING id",
+                    &self.schema,
+                );
+                let r = maybe_await!(
+                    $mode,
+                    self.client.query_one(
+                        &sql,
                         &[
                             &row.package,
                             &row.name,
@@ -286,7 +426,8 @@ macro_rules! postgres_adapter {
             }
 
             async fn execute(&mut self, sql: &str) -> DbResult<()> {
-                self.batch(sql).await
+                // Script text, exactly as written.
+                maybe_await!($mode, self.client.batch_execute(sql)).map_err(DbError::new)
             }
 
             async fn copy(&mut self, step: &CopyStep, data: &[u8]) -> DbResult<()> {
@@ -295,7 +436,7 @@ macro_rules! postgres_adapter {
 
             async fn rollback_quietly(&mut self) {
                 // Postgres only warns when no transaction is open.
-                let _ = self.batch("ROLLBACK").await;
+                let _ = maybe_await!($mode, self.client.batch_execute("ROLLBACK"));
             }
 
             async fn in_transaction(&mut self) -> DbResult<bool> {

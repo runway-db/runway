@@ -200,7 +200,13 @@ impl Db {
     ) -> Result<Report, MigrateError> {
         match self {
             Db::Sqlite(c) => op.run(Migrator::new(SqliteAdapter::new(c), packages), options),
-            Db::Postgres(c, _) => op.run(Migrator::new(PostgresAdapter::new(c), packages), options),
+            Db::Postgres(c, schema) => op.run(
+                Migrator::new(
+                    PostgresAdapter::new(c).history_schema(schema.as_str()),
+                    packages,
+                ),
+                options,
+            ),
         }
     }
 
@@ -209,9 +215,11 @@ impl Db {
             Db::Sqlite(c) => Migrator::new(SqliteAdapter::new(c), [])
                 .blocking()
                 .history(),
-            Db::Postgres(c, _) => Migrator::new(PostgresAdapter::new(c), [])
-                .blocking()
-                .history(),
+            Db::Postgres(c, schema) => {
+                Migrator::new(PostgresAdapter::new(c).history_schema(schema.as_str()), [])
+                    .blocking()
+                    .history()
+            }
         }
     }
 }

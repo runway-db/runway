@@ -8,7 +8,7 @@ A client library:
 
 1. loads one or more packages;
 2. connects to the database through the language's native driver;
-3. manages two tables: `_runway_history` and `_runway_lock`;
+3. manages two tables: `_runway_history` and `_runway_lock` (on Postgres, in a schema of their own);
 4. applies pending changes, and reverts changes, following the rules below.
 
 A client library does **not**:
@@ -35,6 +35,18 @@ Create both tables with `CREATE TABLE IF NOT EXISTS` at the start of every run (
 
 ### Postgres
 
+The tables live in the **history schema**: `runway` unless the `HistorySchema` option says otherwise. Roles granted access to the app's schemas (for example through `ALTER DEFAULT PRIVILEGES IN SCHEMA public`) then can't write Runway's history or take its lock. Deploying one package into several schemas takes a history schema per deployment: two deployments sharing one share a history.
+
+Qualify every table name with the schema, quoted as an identifier (`"runway"._runway_history`), in all the statements this guide shows unqualified. Script steps are never rewritten. Before creating the tables:
+
+1. If `to_regclass('<schema>._runway_history')` is null but `to_regclass('_runway_history')` (resolved through the `search_path`) finds the table in another schema, fail with a database error naming both schemas. Runway 0.1.0 kept its tables on the `search_path`, and starting a second, empty history would re-run every change. The error should give the fix: `ALTER TABLE <old>._runway_history SET SCHEMA <schema>` (and the same for `_runway_lock`), or use the old schema as the history schema.
+2. Create the schema with `CREATE SCHEMA IF NOT EXISTS` **only if it doesn't exist** (`pg_namespace`). The statement needs the `CREATE` privilege on the database even when the schema exists.
+3. If the history schema has the name of `current_user` and `current_setting('search_path')` contains `$user`, log a warning once: unqualified tables the migrations create will land in the history schema too.
+
+A deploy role named `runway`, with the default `search_path` (`"$user", public`), meets both of these: every run with the default history schema warns, and once a `runway` history exists, a run with any other history schema finds it through `$user` and is refused by step 1. Both are intended. Such a role should set its own `search_path` (`ALTER ROLE runway SET search_path = public`) or use another history schema from the start.
+
+With `RestrictHistory` set, after creating the tables on every run, revoke every privilege on `_runway_history`, `_runway_lock` and the sequence `_runway_history_id_seq` held by anyone but the table's owner, `PUBLIC` included. The privileges are listed by `aclexplode(pg_class.relacl)`; the Rust adapter does this in one `DO` block.
+
 ```sql
 CREATE TABLE IF NOT EXISTS _runway_history (
     id                 BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -54,7 +66,7 @@ CREATE TABLE IF NOT EXISTS _runway_history (
     runner             TEXT        NOT NULL,          -- e.g. 'runway-go/0.1.0'
     baseline           BOOLEAN     NOT NULL DEFAULT false  -- recorded by baseline, not run
 );
-CREATE INDEX IF NOT EXISTS _runway_history_entry ON _runway_history (package, name, revision);
+CREATE INDEX IF NOT EXISTS runway_history_entry ON _runway_history (package, name, revision);
 
 CREATE TABLE IF NOT EXISTS _runway_lock (
     id            INTEGER     PRIMARY KEY CHECK (id = 1),
@@ -264,6 +276,8 @@ Use the engine's bulk path when available (MSSQL: TDS bulk load; MySQL: `LOAD DA
 | `Vars` | none | Values for the package's run-time variables, by name, shared by all packages in the run. |
 | `BaselineVerify` | `true` | Run verify steps before recording a baseline. |
 | `Runner` | `<library>/<version>` | Recorded in history and the lock row. |
+| `HistorySchema` | `runway` | Postgres: the schema for Runway's tables (see "Tables"). |
+| `RestrictHistory` | `false` | Postgres: revoke other roles' privileges on Runway's tables on every run. |
 | `StatementTimeout` for verify steps | 30 seconds | Set before re-verify (Postgres: `SET statement_timeout`, plus `lock_timeout`) so a verify never hangs behind a waiting `ALTER`. Afterwards restore the previous values (`SHOW` before, `SET` after), not `RESET`, which would discard a value the application set. |
 
 ## Errors

@@ -42,6 +42,16 @@ pub(crate) struct Connection {
     /// How long to wait for another run's lock, in seconds
     #[arg(long, default_value_t = 300)]
     lock_timeout: u64,
+
+    /// Postgres: the schema for Runway's own tables. Give each deployment of
+    /// a package into a different schema its own
+    #[arg(long, env = "RUNWAY_HISTORY_SCHEMA", default_value = "runway")]
+    history_schema: String,
+
+    /// Postgres: revoke other roles' privileges on Runway's tables on every
+    /// run, for history kept in a schema other roles can use
+    #[arg(long, env = "RUNWAY_RESTRICT_HISTORY")]
+    restrict_history: bool,
 }
 
 fn parse_var(text: &str) -> Result<(String, String), String> {
@@ -140,7 +150,9 @@ impl Connection {
             DatabaseEngine::Postgres => {
                 let mut client = postgres::Client::connect(&self.url, postgres::NoTls)
                     .map_err(|e| format!("can't connect to Postgres: {}", DbError::new(e)))?;
-                let adapter = runway::adapters::PostgresAdapter::new(&mut client);
+                let adapter = runway::adapters::PostgresAdapter::new(&mut client)
+                    .history_schema(&self.history_schema)
+                    .restrict_history(self.restrict_history);
                 run_op(
                     Migrator::new(adapter, &packages).with_options(options),
                     op,

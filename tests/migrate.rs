@@ -496,8 +496,8 @@ fn postgres_apply_fail_revert() {
                f: &dyn Fn(
         &mut Migrator<'_, runway::adapters::PostgresAdapter<'_>>,
     ) -> Result<runway::migrate::Report, MigrateError>| {
-        let mut m = Migrator::new(runway::adapters::PostgresAdapter::new(client), [&pkg])
-            .with_options(opts);
+        let adapter = runway::adapters::PostgresAdapter::new(client).history_schema(&schema);
+        let mut m = Migrator::new(adapter, [&pkg]).with_options(opts);
         f(&mut m)
     };
 
@@ -531,6 +531,129 @@ fn postgres_apply_fail_revert() {
 }
 
 #[test]
+fn postgres_history_schema_is_created_and_kept_apart() {
+    let Some(url) = pg_url() else { return };
+    let _turn = pg_turn();
+    let mut client = postgres::Client::connect(&url, postgres::NoTls).unwrap();
+    let schema = pg_schema(&mut client);
+    let history = format!("{schema}_history");
+    let pkg = built(app().path());
+
+    let adapter = runway::adapters::PostgresAdapter::new(&mut client).history_schema(&history);
+    let mut m = Migrator::new(adapter, [&pkg]).with_options(options());
+    m.blocking().apply(None).unwrap();
+    let row = client
+        .query_one(
+            "SELECT to_regclass(format('%I._runway_history', $1::text)) IS NOT NULL,
+                    to_regclass('_runway_history') IS NULL,
+                    to_regclass('users') IS NOT NULL",
+            &[&history],
+        )
+        .unwrap();
+    assert_eq!(
+        (
+            row.get::<_, bool>(0),
+            row.get::<_, bool>(1),
+            row.get::<_, bool>(2)
+        ),
+        (true, true, true),
+        "history in its own schema; the app's tables in the app's"
+    );
+
+    // A history visible on the search_path (e.g. from runway 0.1.0, which kept
+    // it there) stops a run that would start a second one elsewhere.
+    client
+        .batch_execute(&format!(
+            "ALTER TABLE \"{history}\"._runway_history SET SCHEMA {schema};
+             ALTER TABLE \"{history}\"._runway_lock SET SCHEMA {schema};"
+        ))
+        .unwrap();
+    let adapter = runway::adapters::PostgresAdapter::new(&mut client).history_schema(&history);
+    let mut m = Migrator::new(adapter, [&pkg]).with_options(options());
+    let err = m.blocking().apply(None).unwrap_err().to_string();
+    assert!(
+        err.contains(&format!("history is in schema `{schema}`")),
+        "{err}"
+    );
+    // Pointing at it carries on where it left off.
+    let adapter = runway::adapters::PostgresAdapter::new(&mut client).history_schema(&schema);
+    let mut m = Migrator::new(adapter, [&pkg]).with_options(options());
+    assert!(m.blocking().apply(None).unwrap().entries.is_empty());
+
+    client
+        .batch_execute(&format!(
+            "DROP SCHEMA {schema} CASCADE; DROP SCHEMA \"{history}\" CASCADE"
+        ))
+        .unwrap();
+}
+
+#[test]
+fn postgres_restrict_history_revokes_default_privileges() {
+    let Some(url) = pg_url() else { return };
+    let _turn = pg_turn();
+    let mut client = postgres::Client::connect(&url, postgres::NoTls).unwrap();
+    let schema = pg_schema(&mut client);
+    let role = format!("{schema}_app");
+    // What an app's migrations often do: give its role every new table.
+    client
+        .batch_execute(&format!(
+            "CREATE ROLE {role};
+             ALTER DEFAULT PRIVILEGES IN SCHEMA {schema} GRANT ALL ON TABLES TO {role};
+             ALTER DEFAULT PRIVILEGES IN SCHEMA {schema} GRANT ALL ON SEQUENCES TO {role};
+             GRANT SELECT ON ALL TABLES IN SCHEMA {schema} TO PUBLIC;"
+        ))
+        .unwrap();
+    let pkg = built(app().path());
+    let can = |client: &mut postgres::Client| -> (bool, bool, bool) {
+        let row = client
+            .query_one(
+                &format!(
+                    "SELECT has_table_privilege('{role}', '{schema}._runway_history', 'INSERT'),
+                            has_table_privilege('{role}', '{schema}._runway_lock', 'DELETE'),
+                            has_sequence_privilege('{role}', '{schema}._runway_history_id_seq', 'USAGE')"
+                ),
+                &[],
+            )
+            .unwrap();
+        (row.get(0), row.get(1), row.get(2))
+    };
+
+    // History in the app's schema, unrestricted: the app's role can write it.
+    let adapter = runway::adapters::PostgresAdapter::new(&mut client).history_schema(&schema);
+    Migrator::new(adapter, [&pkg])
+        .with_options(options())
+        .blocking()
+        .apply(None)
+        .unwrap();
+    assert_eq!(can(&mut client), (true, true, true));
+
+    // Restricted: every run takes those privileges away again.
+    let adapter = runway::adapters::PostgresAdapter::new(&mut client)
+        .history_schema(&schema)
+        .restrict_history(true);
+    Migrator::new(adapter, [&pkg])
+        .with_options(options())
+        .blocking()
+        .apply(None)
+        .unwrap();
+    assert_eq!(can(&mut client), (false, false, false));
+    let public: bool = client
+        .query_one(
+            &format!("SELECT has_table_privilege('public', '{schema}._runway_history', 'SELECT')"),
+            &[],
+        )
+        .map(|r| r.get(0))
+        .unwrap_or(false);
+    assert!(!public);
+
+    client
+        .batch_execute(&format!(
+            "DROP SCHEMA {schema} CASCADE; DROP OWNED BY {role}; DROP ROLE {role}"
+        ))
+        .unwrap();
+}
+
+#[test]
 fn postgres_lock_is_exclusive() {
     let Some(url) = pg_url() else { return };
     let _turn = pg_turn();
@@ -549,8 +672,8 @@ fn postgres_lock_is_exclusive() {
             0x5255_4E57_4159_0000_i64
         ))
         .unwrap();
-    let mut m = Migrator::new(runway::adapters::PostgresAdapter::new(&mut other), [&pkg])
-        .with_options(options());
+    let adapter = runway::adapters::PostgresAdapter::new(&mut other).history_schema(&schema);
+    let mut m = Migrator::new(adapter, [&pkg]).with_options(options());
     let err = m.blocking().apply(None).unwrap_err();
     assert!(matches!(err, MigrateError::LockHeld(_)), "{err}");
     holder
@@ -586,8 +709,8 @@ async fn tokio_postgres_runs_on_a_multithreaded_runtime() {
 
     // Spawning requires the migrator's futures to be Send.
     let entries = tokio::spawn(async move {
-        let mut m = Migrator::new(runway::adapters::TokioPostgresAdapter::new(&client), [&pkg])
-            .with_options(options());
+        let adapter = runway::adapters::TokioPostgresAdapter::new(&client).history_schema(&schema);
+        let mut m = Migrator::new(adapter, [&pkg]).with_options(options());
         let entries = m.apply(None).await.unwrap().entries;
         client
             .batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
@@ -711,8 +834,8 @@ async fn tokio_postgres_copies_in_chunks() {
     // About 150 KiB: more than one chunk.
     let dir = copy_project(6000, None);
     let pkg = built(dir.path());
-    let mut m = Migrator::new(runway::adapters::TokioPostgresAdapter::new(&client), [&pkg])
-        .with_options(options());
+    let adapter = runway::adapters::TokioPostgresAdapter::new(&client).history_schema(&schema);
+    let mut m = Migrator::new(adapter, [&pkg]).with_options(options());
     m.apply(None).await.unwrap();
     let row = client
         .query_one("SELECT count(*), max(id) FROM items", &[])

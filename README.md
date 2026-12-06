@@ -132,6 +132,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 The core is async: with `tokio-postgres`, use `TokioPostgresAdapter` and `migrator.apply(None).await`.
 
+On Postgres, Runway keeps its tables (`_runway_history`, `_runway_lock`) in a `runway` schema, out of reach of roles granted access to the app's schemas. Choose another with `--history-schema` or `PostgresAdapter::history_schema`, and give each deployment of a package into a different schema its own. `--restrict-history` (`restrict_history(true)`) also revokes other roles' privileges on those tables on every run, for history kept in a shared schema. Upgrading from 0.1.0, which kept the tables on the `search_path`: Runway refuses to start a second history and prints the `ALTER TABLE … SET SCHEMA` statements that move the old one.
+
+If your deploy role is itself named `runway`, Postgres's default `search_path` (`"$user", public`) puts its unqualified tables into the `runway` schema too. Runway warns about this, and later runs with another `--history-schema` are refused because they find the `runway` history. Give the role its own search path (`ALTER ROLE runway SET search_path = public`) or pick another history schema.
+
 ## Project Structure
 
 - `runway.toml`: Project configuration: `name`, `engines`, `[vars]` (variable defaults) and `[dependencies]` (packages this one builds on).
