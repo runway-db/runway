@@ -188,7 +188,10 @@ Inputs: a list of packages, an optional target, and options (see "Options").
    - an applied entry for this package that isn't in the sequence → `DatabaseAhead`.
 5. **Development packages:** if any package has `release: false` **and** history contains any applied plan (`type = 'plan'`) from any package (a released app plan marks a database that matters, whichever package is in development), apply `DevPackagePolicy`: `warn` (default), `refuse` (`DevPackageRefused`), or `allow`.
 6. **Variables:** every variable in each package's `vars` must have a value from the `Vars` option or a `default`, else `MissingVariable` (naming the package and variable). Check this before running anything.
-7. **Target (optional):** a `(package, entry)` pair. A change entry names the change, and means its newest revision in the sequence; there's no way to target an earlier revision. Apply that package's dependencies (transitively) in full, and that package up to and including the entry. Other packages are not touched, even if they sort earlier. An unknown target → `TargetNotFound`.
+7. **Untracked database:** unless `AllowExistingTables` is on, if history has no rows left (after deleting `pending` ones) but the database already has tables, stop with `UntrackedDatabase`, naming a few of them. Such a database was usually migrated by another tool and should be baselined; applying would run every change again, and a change written with `IF NOT EXISTS` or `CREATE OR REPLACE` would run a second time without failing. Runway's own tables don't count. Which tables count:
+   - **SQLite:** every table in `sqlite_master` except `sqlite_*` and Runway's own.
+   - **Postgres:** every table in `information_schema.tables` in a schema on the search path (`current_schemas(false)`), except Runway's own two in the history schema.
+8. **Target (optional):** a `(package, entry)` pair. A change entry names the change, and means its newest revision in the sequence; there's no way to target an earlier revision. Apply that package's dependencies (transitively) in full, and that package up to and including the entry. Other packages are not touched, even if they sort earlier. An unknown target → `TargetNotFound`.
 
 ### 3. Run
 
@@ -276,6 +279,7 @@ Use the engine's bulk path when available (MSSQL: TDS bulk load; MySQL: `LOAD DA
 | `VerifyFailurePolicy` | `warn` | `warn` or `error` after re-verify failures. |
 | `Vars` | none | Values for the package's run-time variables, by name, shared by all packages in the run. |
 | `BaselineVerify` | `true` | Run verify steps before recording a baseline. |
+| `AllowExistingTables` | `false` | Apply even though history is empty and the database already has tables (see "Untracked database"). |
 | `Runner` | `<library>/<version>` | Recorded in history and the lock row. |
 | `HistorySchema` | `runway` | Postgres: the schema for Runway's tables (see "Tables"). |
 | `RestrictHistory` | `false` | Postgres: revoke other roles' privileges on Runway's tables on every run. |
@@ -293,6 +297,7 @@ Use these names (adapted to the language's conventions), so messages and documen
 | `DuplicatePackage`, `MissingDependency`, `RequirementNotMet`, `DependencyCycle` | package validation |
 | `LockHeld` | lock not acquired within `LockTimeout`; includes owner details |
 | `ResolveRequired` | a `running` row exists (interrupted run) |
+| `UntrackedDatabase` | history is empty but the database already has tables, and `AllowExistingTables` is off; includes some table names |
 | `HashMismatch` | an applied change differs from the package; includes `released` |
 | `DatabaseAhead` | history has applied entries the package doesn't contain |
 | `DevPackageRefused` | `DevPackagePolicy = refuse` |

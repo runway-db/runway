@@ -349,6 +349,23 @@ macro_rules! postgres_adapter {
                     .collect()
             }
 
+            async fn existing_tables(&mut self, limit: usize) -> DbResult<Vec<String>> {
+                let limit = limit as i64;
+                let rows = maybe_await!(
+                    $mode,
+                    self.client.query(
+                        "SELECT table_schema || '.' || table_name FROM information_schema.tables \
+                         WHERE table_schema = ANY (current_schemas(false)) \
+                         AND NOT (table_schema = $1 \
+                                  AND table_name IN ('_runway_history', '_runway_lock')) \
+                         ORDER BY 1 LIMIT $2",
+                        &[&self.schema, &limit],
+                    )
+                )
+                .map_err(DbError::new)?;
+                Ok(rows.iter().map(|r| r.get(0)).collect())
+            }
+
             async fn delete_pending(&mut self) -> DbResult<()> {
                 self.exec("DELETE FROM _runway_history WHERE status = 'pending'", &[])
                     .await

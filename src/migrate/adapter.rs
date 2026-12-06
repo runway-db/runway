@@ -197,6 +197,14 @@ pub trait Adapter: Send {
     /// Delete rows left `pending` by an earlier run.
     fn delete_pending(&mut self) -> impl Future<Output = DbResult<()>> + Send;
 
+    /// Up to `limit` tables already in the database, other than Runway's
+    /// own: on Postgres, those in the schemas on the search path. Apply refuses a database with history empty and tables
+    /// here, since another tool probably migrated it.
+    fn existing_tables(
+        &mut self,
+        limit: usize,
+    ) -> impl Future<Output = DbResult<Vec<String>>> + Send;
+
     /// Insert a row; returns its id. `success` rows get start and finish
     /// times of now.
     fn insert(&mut self, row: &NewRow<'_>) -> impl Future<Output = DbResult<i64>> + Send;

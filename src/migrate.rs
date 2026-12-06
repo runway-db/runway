@@ -48,6 +48,10 @@ pub struct Options {
     pub baseline_verify: bool,
     /// Statement and lock timeout while re-verifying.
     pub verify_timeout: Duration,
+    /// Apply to a database whose history is empty although it already has
+    /// tables. Off by default: such a database was usually migrated by
+    /// another tool, and should be baselined instead.
+    pub allow_existing_tables: bool,
 }
 
 impl Default for Options {
@@ -59,6 +63,7 @@ impl Default for Options {
             vars: BTreeMap::new(),
             runner: format!("runway-rs/{}", env!("CARGO_PKG_VERSION")),
             baseline_verify: true,
+            allow_existing_tables: false,
             verify_timeout: Duration::from_secs(30),
         }
     }
@@ -173,6 +178,13 @@ pub enum MigrateError {
     NoRevertScript { package: String, change: String },
     #[error("{package}: no history entry `{name}` to resolve")]
     NothingToResolve { package: String, name: String },
+    #[error(
+        "the database has no Runway history but already has tables ({}). If another tool \
+         migrated it, record what it applied with a baseline; to apply every change anyway, \
+         allow existing tables",
+        tables_list(.tables)
+    )]
+    UntrackedDatabase { tables: Vec<String> },
     #[error("unsupported: {0}")]
     Unsupported(String),
     #[error("database error: {0}")]
@@ -662,6 +674,13 @@ impl<'p, A: Adapter> Migrator<'p, A> {
         let mut report = Report::default();
         let history = self.check_history(scope, &mut report).await?;
 
+        if history.is_empty() && !self.options.allow_existing_tables {
+            let tables = self.adapter.existing_tables(TABLES_SHOWN + 1).await?;
+            if !tables.is_empty() {
+                return Err(MigrateError::UntrackedDatabase { tables });
+            }
+        }
+
         // Pending entries.
         let mut todo = Vec::new();
         for scoped in scope {
@@ -1095,6 +1114,22 @@ fn label(entry: &SequenceEntry) -> String {
         SequenceEntry::Plan { name, .. } => format!("@{name}"),
         SequenceEntry::Change { name, .. } => name.clone(),
     }
+}
+
+/// How many existing tables apply names when it refuses a database.
+const TABLES_SHOWN: usize = 5;
+
+fn tables_list(tables: &[String]) -> String {
+    let mut shown = tables
+        .iter()
+        .take(TABLES_SHOWN)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if tables.len() > TABLES_SHOWN {
+        shown.push_str(", …");
+    }
+    shown
 }
 
 /// `(package, change, revision)`.

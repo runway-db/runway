@@ -55,6 +55,7 @@ struct RunOptions {
     #[serde(default)]
     vars: BTreeMap<String, String>,
     baseline_verify: Option<bool>,
+    allow_existing_tables: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -150,6 +151,7 @@ fn error_name(e: &MigrateError) -> &'static str {
         MigrateError::RevertBlockedByDependents { .. } => "RevertBlockedByDependents",
         MigrateError::NoRevertScript { .. } => "NoRevertScript",
         MigrateError::NothingToResolve { .. } => "NothingToResolve",
+        MigrateError::UntrackedDatabase { .. } => "UntrackedDatabase",
         MigrateError::Unsupported(..) => "Unsupported",
         MigrateError::Database(..) => "Database",
     }
@@ -276,6 +278,9 @@ fn options(run: &RunOptions) -> Options {
     }
     if let Some(verify) = run.baseline_verify {
         options.baseline_verify = verify;
+    }
+    if let Some(allow) = run.allow_existing_tables {
+        options.allow_existing_tables = allow;
     }
     options
 }

@@ -45,7 +45,8 @@ Unknown fields are errors, so a typo can't skip an assertion.
         "dev_package_policy": "refuse",   // warn | refuse | allow
         "verify_failure_policy": "error", // warn | error
         "vars": { "app_role": "billing" },
-        "baseline_verify": false
+        "baseline_verify": false,
+        "allow_existing_tables": true
       },
       "expect": {
         "result": "ok",                   // or: "error": "HashMismatch" (names from the client guide)

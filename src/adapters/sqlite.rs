@@ -155,6 +155,21 @@ impl Adapter for SqliteAdapter<'_> {
         self.conn.execute_batch(CREATE_TABLES).map_err(DbError::new)
     }
 
+    async fn existing_tables(&mut self, limit: usize) -> DbResult<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'table' \
+                 AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' \
+                 AND name NOT IN ('_runway_history', '_runway_lock') ORDER BY name LIMIT ?1",
+            )
+            .map_err(DbError::new)?;
+        stmt.query_map([limit as i64], |r| r.get(0))
+            .map_err(DbError::new)?
+            .collect::<Result<_, _>>()
+            .map_err(DbError::new)
+    }
+
     async fn history(&mut self) -> DbResult<Vec<HistoryRow>> {
         let mut stmt = self
             .conn
