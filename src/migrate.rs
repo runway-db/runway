@@ -131,8 +131,8 @@ pub enum MigrateError {
     #[error("the migration lock was taken away during the run (was `runway unlock` used?)")]
     LockLost,
     #[error(
-        "{package}: `{name}` was interrupted while running; check the database, then run \
-         `runway resolve {name} --applied` or `--failed`"
+        "{package}: `{name}` didn't finish (interrupted, or deployed but unverified); check \
+         the database, then run `runway resolve {name} --applied` or `--failed`"
     )]
     ResolveRequired { package: String, name: String },
     #[error("{package}: {kind} `{name}` was modified after it was applied{hint}")]
@@ -185,6 +185,17 @@ pub enum MigrateError {
         tables_list(.tables)
     )]
     UntrackedDatabase { tables: Vec<String> },
+    #[error(
+        "{package}: `{change}` was deployed, but its verify failed ({verify}), and {}. \
+         Check the database, then run `runway resolve {change} --applied` or `--failed`",
+        .revert.as_ref().map_or("it has no revert script".to_string(), |e| format!("reverting it failed too ({e})"))
+    )]
+    UnverifiedDeploy {
+        package: String,
+        change: String,
+        verify: Box<MigrateError>,
+        revert: Option<Box<MigrateError>>,
+    },
     #[error("unsupported: {0}")]
     Unsupported(String),
     #[error("database error: {0}")]
@@ -709,18 +720,23 @@ impl<'p, A: Adapter> Migrator<'p, A> {
                 SequenceEntry::Plan { .. } => Ok(()),
                 SequenceEntry::Change { name, revision, .. } => {
                     let change = scoped.engine.change(name, *revision).expect("loaded");
-                    match self
+                    let deployed = self
                         .run_script(scoped, name, *revision, ScriptKind::Deploy, &change.deploy)
-                        .await
-                    {
-                        Ok(()) => match &change.verify {
-                            Some(verify) => {
-                                self.run_script(scoped, name, *revision, ScriptKind::Verify, verify)
-                                    .await
+                        .await;
+                    match (deployed, &change.verify) {
+                        (Ok(()), Some(verify)) => {
+                            let verified = self
+                                .run_script(scoped, name, *revision, ScriptKind::Verify, verify)
+                                .await;
+                            if let Err(verify) = verified {
+                                // The deploy committed: undo it, or leave it to be resolved.
+                                return Err(self
+                                    .unverified(scoped, name, *revision, id, started, verify)
+                                    .await);
                             }
-                            None => Ok(()),
-                        },
-                        Err(e) => Err(e),
+                            Ok(())
+                        }
+                        (deployed, _) => deployed,
                     }
                 }
             };
@@ -757,6 +773,51 @@ impl<'p, A: Adapter> Migrator<'p, A> {
             }
         }
         Ok(report)
+    }
+
+    /// After a deploy committed and its verify failed: run the change's
+    /// revert script and record it `failed`, so the next run deploys it
+    /// cleanly. Without a revert script, or if the revert fails too, leave
+    /// the row `running`, so the next run stops until it's resolved.
+    async fn unverified(
+        &mut self,
+        scoped: &Scoped<'p>,
+        name: &str,
+        revision: u32,
+        id: i64,
+        started: Instant,
+        verify: MigrateError,
+    ) -> MigrateError {
+        self.adapter.rollback_quietly().await;
+        let change = scoped.engine.change(name, revision).expect("loaded");
+        let revert = match &change.revert {
+            Some(revert) => self
+                .run_script(scoped, name, revision, ScriptKind::Revert, revert)
+                .await
+                .err(),
+            None => None,
+        };
+        let (status, message, error) = if change.revert.is_some() && revert.is_none() {
+            let message = format!("{verify}; the deploy was reverted");
+            (Status::Failed, message, verify)
+        } else {
+            self.adapter.rollback_quietly().await;
+            let error = MigrateError::UnverifiedDeploy {
+                package: scoped.name().to_string(),
+                change: name.to_string(),
+                verify: Box::new(verify),
+                revert: revert.map(Box::new),
+            };
+            (Status::Running, error.to_string(), error)
+        };
+        if let Err(e) = self
+            .adapter
+            .finish(id, status, started.elapsed(), Some(&message))
+            .await
+        {
+            return e.into();
+        }
+        error
     }
 
     async fn baseline_locked(&mut self, scope: &[Scoped<'p>]) -> Result<Report, MigrateError> {

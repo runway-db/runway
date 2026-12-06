@@ -1124,3 +1124,43 @@ fn packages_must_name_changes_they_have() {
         "{err}"
     );
 }
+
+#[test]
+fn a_failed_verify_whose_revert_fails_needs_resolving() {
+    let dir = app();
+    write(
+        dir.path(),
+        "changes/probe/change.toml",
+        "requires = [\"posts\"]\n",
+    );
+    write(
+        dir.path(),
+        "changes/probe/deploy.sql",
+        "CREATE TABLE probe (id int);\n",
+    );
+    write(
+        dir.path(),
+        "changes/probe/verify.sql",
+        "SELECT id FROM marker WHERE 1 = 0;\n",
+    );
+    write(
+        dir.path(),
+        "changes/probe/revert.sql",
+        "DROP TABLE nothing_here;\n",
+    );
+    let pkg = built(dir.path());
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+
+    let err = apply(&mut conn, &[&pkg]).unwrap_err();
+    let MigrateError::UnverifiedDeploy { revert, .. } = &err else {
+        panic!("{err}");
+    };
+    assert!(revert.is_some(), "{err}");
+    assert!(err.to_string().contains("reverting it failed too"), "{err}");
+    let probe = history(&mut conn).into_iter().last().unwrap();
+    assert_eq!(probe.status, Status::Running);
+    assert!(probe.error.unwrap().contains("verify failed"));
+
+    let err = apply(&mut conn, &[&pkg]).unwrap_err();
+    assert!(matches!(err, MigrateError::ResolveRequired { .. }), "{err}");
+}

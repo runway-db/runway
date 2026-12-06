@@ -124,6 +124,13 @@ ROLLBACK;
 
 Don't check data, and don't call functions with side effects.
 
+A change's verify runs right after its deploy. If it fails, the deploy has
+already committed, so Runway runs the change's revert script and records the
+change as failed; the next `runway up` deploys it again from scratch. Without a
+revert script, or if the revert fails too, the change is left for
+`runway resolve`, and later runs stop until you've checked the database and
+settled it.
+
 After every migration, Runway re-runs the verify scripts of the **end points**:
 the unreleased changes that nothing depends on, plus the targets of the latest
 released plan. It doesn't re-verify a change that something depends on, since

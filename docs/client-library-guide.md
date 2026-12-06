@@ -181,7 +181,7 @@ Inputs: a list of packages, an optional target, and options (see "Options").
    - packages that depend on each other in a cycle → `DependencyCycle`.
 2. **Order packages** so that every dependency comes before its dependents (topological sort), breaking ties by package name.
 3. **History:**
-   - any row with `status = 'running'` → `ResolveRequired` (a run was interrupted mid-script; it needs `runway resolve`);
+   - any row with `status = 'running'` → `ResolveRequired` (a run was interrupted mid-script, or left a deployed change unverified; it needs `runway resolve`);
    - delete rows with `status = 'pending'` (left over from a run that stopped before starting them; harmless).
 4. **Per package, compare history with the sequence:**
    - an applied change whose `hash` differs from `change.json`'s, or an applied plan whose `hash` differs from `plan.json`'s → `HashMismatch` (include `released` from the sequence entry, so the message can say "released change was modified" or "unreleased change was modified; run `runway rebase`");
@@ -202,8 +202,11 @@ Inputs: a list of packages, an optional target, and options (see "Options").
    2. `UPDATE … SET status = 'running', started_at = <now> WHERE id = $row`.
    3. **Plan:** set `status = 'success'`, `finished_at`. Done.
    4. **Change:** run every step of `deploy.json`, then every step of `verify.json` if present. Then check transaction state (see above).
-   5. **On any error** (a failed step, or `TransactionLeftOpen`): `ROLLBACK` (ignore errors), then `UPDATE … SET status = 'failed', finished_at, execution_time_ms, error = <message>`. Release the lock and return the error (`StepFailed`, or `TransactionLeftOpen` as its own error) (package, change, revision, script, step index, `source`, the database error). Nothing after this entry runs.
-   6. **On success:** `UPDATE … SET status = 'success', finished_at, execution_time_ms`.
+   5. **If the deploy succeeded but the verify failed,** the deploy has committed, so recording `failed` alone would leave a change the next run can't deploy again. `ROLLBACK` (ignore errors), then:
+      - if the change has a revert script, run it. If it succeeds, record `failed` as below (the error can add that the deploy was reverted) and return the verify's `StepFailed`. The next run deploys the change from scratch.
+      - if there's no revert script, or the revert fails too (`ROLLBACK` again, ignoring errors): `UPDATE … SET status = 'running', finished_at, execution_time_ms, error = <message>`, leaving the row for `runway resolve`, and return `UnverifiedDeploy` (package, change, the verify error, and the revert error if there was one). The next run stops with `ResolveRequired`.
+   6. **On any other error** (a failed step, or `TransactionLeftOpen`): `ROLLBACK` (ignore errors), then `UPDATE … SET status = 'failed', finished_at, execution_time_ms, error = <message>`. Release the lock and return the error (`StepFailed`, or `TransactionLeftOpen` as its own error) (package, change, revision, script, step index, `source`, the database error). Nothing after this entry runs.
+   7. **On success:** `UPDATE … SET status = 'success', finished_at, execution_time_ms`.
 
 ### 4. Re-verify
 
@@ -296,8 +299,9 @@ Use these names (adapted to the language's conventions), so messages and documen
 | `UnknownChange` | `verify_after` or a `requires` names a change that isn't in the sequence |
 | `DuplicatePackage`, `MissingDependency`, `RequirementNotMet`, `DependencyCycle` | package validation |
 | `LockHeld` | lock not acquired within `LockTimeout`; includes owner details |
-| `ResolveRequired` | a `running` row exists (interrupted run) |
+| `ResolveRequired` | a `running` row exists (interrupted run, or an unverified deploy) |
 | `UntrackedDatabase` | history is empty but the database already has tables, and `AllowExistingTables` is off; includes some table names |
+| `UnverifiedDeploy` | a change deployed, its verify failed, and it couldn't be reverted (no revert script, or the revert failed); the row is left `running` |
 | `HashMismatch` | an applied change differs from the package; includes `released` |
 | `DatabaseAhead` | history has applied entries the package doesn't contain |
 | `DevPackageRefused` | `DevPackagePolicy = refuse` |

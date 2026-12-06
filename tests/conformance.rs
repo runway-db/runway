@@ -152,6 +152,7 @@ fn error_name(e: &MigrateError) -> &'static str {
         MigrateError::NoRevertScript { .. } => "NoRevertScript",
         MigrateError::NothingToResolve { .. } => "NothingToResolve",
         MigrateError::UntrackedDatabase { .. } => "UntrackedDatabase",
+        MigrateError::UnverifiedDeploy { .. } => "UnverifiedDeploy",
         MigrateError::Unsupported(..) => "Unsupported",
         MigrateError::Database(..) => "Database",
     }
