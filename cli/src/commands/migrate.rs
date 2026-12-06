@@ -67,6 +67,16 @@ pub(crate) enum DevPolicy {
     Allow,
 }
 
+impl From<DevPolicy> for DevPackagePolicy {
+    fn from(policy: DevPolicy) -> Self {
+        match policy {
+            DevPolicy::Warn => Self::Warn,
+            DevPolicy::Refuse => Self::Refuse,
+            DevPolicy::Allow => Self::Allow,
+        }
+    }
+}
+
 /// What to do once connected.
 enum Op {
     /// The target, and whether to apply to a database with tables but no
@@ -411,11 +421,7 @@ pub(crate) struct UpCommand {
 impl ExecutableCommand for UpCommand {
     fn run(&self) -> u8 {
         let mut options = self.connection.options();
-        options.dev_package_policy = match self.dev_packages {
-            DevPolicy::Warn => DevPackagePolicy::Warn,
-            DevPolicy::Refuse => DevPackagePolicy::Refuse,
-            DevPolicy::Allow => DevPackagePolicy::Allow,
-        };
+        options.dev_package_policy = self.dev_packages.into();
         // Failures are collected and reported after listing what was applied.
         options.verify_failure_policy = VerifyFailurePolicy::Warn;
         let result = self.connection.run(options, |main| {
@@ -479,12 +485,17 @@ pub(crate) struct BaselineCommand {
     /// Don't run verify scripts first
     #[arg(long)]
     no_verify: bool,
+
+    /// Development packages on a database with a released plan applied
+    #[arg(long, value_enum, default_value = "warn")]
+    dev_packages: DevPolicy,
 }
 
 impl ExecutableCommand for BaselineCommand {
     fn run(&self) -> u8 {
         let mut options = self.connection.options();
         options.baseline_verify = !self.no_verify;
+        options.dev_package_policy = self.dev_packages.into();
         let result = self.connection.run(options, |main| {
             Op::Baseline(Connection::target(main, &self.to))
         });

@@ -165,3 +165,36 @@ fn up_refuses_tables_without_history_unless_forced() {
     let (ok, out) = runway(root, &["up", "-u", "sqlite://dev.db"]);
     assert!(ok, "{out}");
 }
+
+#[test]
+fn baseline_takes_a_dev_package_policy() {
+    let dir = base();
+    let root = dir.path();
+    let (ok, out) = runway(
+        root,
+        &[
+            "baseline",
+            "-u",
+            "sqlite://dev.db",
+            "--to",
+            "a",
+            "--no-verify",
+            "--dev-packages",
+            "refuse",
+        ],
+    );
+    assert!(ok, "{out}");
+    let (ok, out) = runway(
+        root,
+        &[
+            "baseline",
+            "-u",
+            "sqlite://dev.db",
+            "--to",
+            "a",
+            "--dev-packages",
+            "sometimes",
+        ],
+    );
+    assert!(!ok && out.contains("possible values"), "{out}");
+}
