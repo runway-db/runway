@@ -125,6 +125,11 @@ pub struct ChangeManifest {
     pub revision: u32,
     pub hash: String,
     pub revert_hash: Option<String>,
+    /// The changes in this package that come before this one: its
+    /// requirements, with plans replaced by the changes they contain, and the
+    /// revision it replaces. Absent in packages from runway 0.1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requires: Option<Vec<ChangeRef>>,
 }
 
 /// `plans/<name>/plan.json`.

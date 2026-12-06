@@ -128,6 +128,9 @@ pub struct CompiledChange {
     pub data: BTreeMap<String, Vec<u8>>,
     /// Part of a locked plan.
     pub released: bool,
+    /// The changes (keys) this one comes after: its requirements, with plans
+    /// replaced by what they contain, and the revision it replaces.
+    pub requires: Vec<String>,
 }
 
 /// A plan built for one engine.
@@ -355,6 +358,9 @@ impl Project {
 
         let graph = self.graph(engine, &changes)?;
         let sequence = graph.order()?;
+        for (key, change) in changes.iter_mut() {
+            change.requires = graph.required_changes(&Node::Change(key.clone()));
+        }
 
         // Plans, in order (a parent comes before its children).
         let mut plans: BTreeMap<String, BuiltPlan> = BTreeMap::new();
@@ -498,6 +504,7 @@ impl Project {
             revert_hash,
             data,
             released: false,
+            requires: Vec::new(),
         })
     }
 
@@ -1247,6 +1254,25 @@ impl Graph {
 
     fn descendants(&self, node: &Node) -> HashSet<Node> {
         self.walk(node, &self.children)
+    }
+
+    /// The nearest changes before `node`, looking through plans.
+    fn required_changes(&self, node: &Node) -> Vec<String> {
+        let mut found = BTreeSet::new();
+        let mut seen = HashSet::new();
+        let mut stack: Vec<&Node> = self.parents(node);
+        while let Some(parent) = stack.pop() {
+            if !seen.insert(parent) {
+                continue;
+            }
+            match parent {
+                Node::Change(key) => {
+                    found.insert(key.clone());
+                }
+                Node::Plan(_) => stack.extend(self.parents(parent)),
+            }
+        }
+        found.into_iter().collect()
     }
 }
 

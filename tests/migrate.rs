@@ -349,6 +349,90 @@ fn baseline_records_without_running() {
 }
 
 #[test]
+fn baseline_verifies_only_end_points() {
+    // `rename` undoes what `users`' verify checks, as a later change may.
+    let dir = app();
+    write(
+        dir.path(),
+        "changes/rename/change.toml",
+        "requires = [\"posts\"]\n",
+    );
+    write(
+        dir.path(),
+        "changes/rename/deploy.sql",
+        "ALTER TABLE users RENAME COLUMN id TO user_id;\n",
+    );
+    write(
+        dir.path(),
+        "changes/rename/verify.sql",
+        "SELECT user_id FROM users WHERE 1 = 0;\n",
+    );
+    let pkg = built(dir.path());
+    let rename = pkg
+        .engine(&runway::DatabaseEngine::Sqlite)
+        .unwrap()
+        .change("rename", 1)
+        .unwrap();
+    let requires: Vec<_> = rename
+        .manifest
+        .requires
+        .iter()
+        .flatten()
+        .map(|r| r.name.as_str())
+        .collect();
+    assert_eq!(requires, ["posts"]);
+
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch("CREATE TABLE users (user_id int); CREATE TABLE posts (id int)")
+        .unwrap();
+    with(&mut conn, &[&pkg], options(), |m| {
+        m.blocking().baseline(&Target::new("app", "rename"))
+    })
+    .unwrap();
+    assert_eq!(history(&mut conn).len(), 3);
+
+    // The end point's own verify still runs.
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch("CREATE TABLE users (id int); CREATE TABLE posts (id int)")
+        .unwrap();
+    let err = with(&mut conn, &[&pkg], options(), |m| {
+        m.blocking().baseline(&Target::new("app", "rename"))
+    })
+    .unwrap_err();
+    assert!(matches!(err, MigrateError::VerifyFailed(_)), "{err}");
+}
+
+#[test]
+fn change_requires_look_through_plans() {
+    let dir = app();
+    write(dir.path(), "plans/v1/plan.toml", "targets = [\"posts\"]\n");
+    write(
+        dir.path(),
+        "changes/likes/change.toml",
+        "requires = [\"@v1\"]\n",
+    );
+    write(
+        dir.path(),
+        "changes/likes/deploy.sql",
+        "CREATE TABLE likes (id int);\n",
+    );
+    let pkg = built(dir.path());
+    let likes = pkg
+        .engine(&runway::DatabaseEngine::Sqlite)
+        .unwrap()
+        .change("likes", 1)
+        .unwrap();
+    let requires: Vec<_> = likes
+        .manifest
+        .requires
+        .iter()
+        .flatten()
+        .map(|r| r.name.as_str())
+        .collect();
+    assert_eq!(requires, ["posts"]);
+}
+
+#[test]
 fn reverify_reports_broken_end_points() {
     let dir = app();
     let pkg = built(dir.path());
@@ -1011,4 +1095,32 @@ fn rebase_refuses_released_changes() {
     )
     .unwrap_err();
     assert!(err.contains("released"), "{err}");
+}
+
+#[test]
+fn packages_must_name_changes_they_have() {
+    let dir = app();
+    let out = tempfile::tempdir().unwrap();
+    let pkg = out.path().join("pkg");
+    runway::build::package(
+        dir.path(),
+        &pkg,
+        runway::build::PackageOptions {
+            exploded: true,
+            release: false,
+        },
+    )
+    .unwrap();
+    Package::load(&pkg).unwrap();
+
+    let path = pkg.join("engines/sqlite/changes/posts@1/change.json");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace("\"users\"", "\"nobody\"")).unwrap();
+    let Err(err) = Package::load(&pkg) else {
+        panic!("loaded a package naming an unknown change");
+    };
+    assert!(
+        matches!(err, runway::errors::PackageError::UnknownChange { ref name, .. } if name == "nobody"),
+        "{err}"
+    );
 }

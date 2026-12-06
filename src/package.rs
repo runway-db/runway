@@ -8,8 +8,8 @@ pub(crate) mod writer;
 use crate::DatabaseEngine;
 use crate::errors::PackageError;
 use format::{
-    ChangeManifest, EngineMetadata, FORMAT_VERSION, PackageManifest, PlanManifest, Script,
-    SequenceEntry,
+    ChangeManifest, ChangeRef, EngineMetadata, FORMAT_VERSION, PackageManifest, PlanManifest,
+    Script, SequenceEntry,
 };
 use std::collections::BTreeMap;
 use std::io::{Read, Seek};
@@ -178,6 +178,29 @@ impl Package {
                     SequenceEntry::Plan { name, .. } => {
                         let plan: PlanManifest = read_json(&*files, &format!("{dir}/plan.json"))?;
                         package.plans.insert(name.clone(), plan);
+                    }
+                }
+            }
+            // References to other changes must name ones the package has.
+            let unknown = |path: String, r: &ChangeRef| {
+                (!package.changes.contains_key(&(r.name.clone(), r.revision))).then(|| {
+                    PackageError::UnknownChange {
+                        path,
+                        name: r.name.clone(),
+                        revision: r.revision,
+                    }
+                })
+            };
+            for r in &metadata.verify_after {
+                if let Some(e) = unknown(format!("{base}/metadata.json verify_after"), r) {
+                    return Err(e);
+                }
+            }
+            for ((name, revision), change) in &package.changes {
+                for r in change.manifest.requires.iter().flatten() {
+                    let path = format!("{base}/changes/{name}@{revision}/change.json requires");
+                    if let Some(e) = unknown(path, r) {
+                        return Err(e);
                     }
                 }
             }

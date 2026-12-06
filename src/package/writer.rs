@@ -119,6 +119,16 @@ fn write_engine(files: &mut PackageFiles, build: &EngineBuild) {
                     revision: change.revision,
                     hash: change.hash.clone(),
                     revert_hash: change.revert_hash.clone(),
+                    requires: Some(
+                        change
+                            .requires
+                            .iter()
+                            .map(|key| ChangeRef {
+                                name: build.changes[key].name.clone(),
+                                revision: build.changes[key].revision,
+                            })
+                            .collect(),
+                    ),
                 };
                 files.insert(format!("{dir}/change.json"), json(&manifest));
                 let mut script = |kind: &str, steps: Option<&Vec<Step>>| {

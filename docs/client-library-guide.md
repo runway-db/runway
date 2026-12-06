@@ -28,6 +28,7 @@ A client library does **not**:
 - Read packages through one filesystem abstraction, so exploded directories and zip files share a code path. (Go: `fs.FS`; `zip.NewReader` returns something that implements it, and `embed.FS` does too.)
 - Check `format == 2`; refuse anything else (`UnsupportedFormat`).
 - Check that the engine in use is listed in `engines` (`EngineNotInPackage`).
+- Check that every `verify_after` entry and every `requires` entry in a `change.json` names a change `(name, revision)` in that engine's sequence; refuse the package otherwise (`UnknownChange`). An absent `requires` is fine; it isn't the same as an empty one.
 
 ## Tables
 
@@ -187,7 +188,7 @@ Inputs: a list of packages, an optional target, and options (see "Options").
    - an applied entry for this package that isn't in the sequence → `DatabaseAhead`.
 5. **Development packages:** if any package has `release: false` **and** history contains any applied plan (`type = 'plan'`) from any package (a released app plan marks a database that matters, whichever package is in development), apply `DevPackagePolicy`: `warn` (default), `refuse` (`DevPackageRefused`), or `allow`.
 6. **Variables:** every variable in each package's `vars` must have a value from the `Vars` option or a `default`, else `MissingVariable` (naming the package and variable). Check this before running anything.
-7. **Target (optional):** a `(package, entry)` pair. Apply that package's dependencies (transitively) in full, and that package up to and including the entry. Other packages are not touched, even if they sort earlier. An unknown target → `TargetNotFound`.
+7. **Target (optional):** a `(package, entry)` pair. A change entry names the change, and means its newest revision in the sequence; there's no way to target an earlier revision. Apply that package's dependencies (transitively) in full, and that package up to and including the entry. Other packages are not touched, even if they sort earlier. An unknown target → `TargetNotFound`.
 
 ### 3. Run
 
@@ -221,7 +222,7 @@ Inputs: the packages, a **required** target `(package, entry)`, and options.
 
 1. Setup, locking and validation as for `apply` (including `ResolveRequired`, `HashMismatch`, `DatabaseAhead`, `MissingVariable` and the target scope: the target package's transitive dependencies in full, then the target package up to and including the entry).
 2. Collect the entries in scope that aren't applied. Skip entries already applied.
-3. Unless `BaselineVerify` is off, run the verify steps of every collected change that has them, in order, with the usual transaction checks. If any fails, stop with `VerifyFailed` and **record nothing**.
+3. Unless `BaselineVerify` is off, run the verify steps of the collected changes' **end points**, in order, with the usual transaction checks. If any fails, stop with `VerifyFailed` and **record nothing**. An end point is a collected change that no other collected change comes after, following `requires` in `change.json` transitively through all of the package's changes, collected or not; as with re-verifying, a later change may legitimately undo what an earlier one's verify checks. If any collected change has no `requires` (a package from runway 0.1.x), verify every collected change that has verify steps.
 4. Insert one row per collected entry, in order, with `status = 'success'`, `baseline = true`, `started_at = finished_at = <now>`, `execution_time_ms = 0`.
 5. Release the lock.
 
@@ -288,6 +289,7 @@ Use these names (adapted to the language's conventions), so messages and documen
 |---|---|
 | `UnsupportedFormat` | `package.json` `format` isn't 2 |
 | `EngineNotInPackage` | the package wasn't compiled for this engine |
+| `UnknownChange` | `verify_after` or a `requires` names a change that isn't in the sequence |
 | `DuplicatePackage`, `MissingDependency`, `RequirementNotMet`, `DependencyCycle` | package validation |
 | `LockHeld` | lock not acquired within `LockTimeout`; includes owner details |
 | `ResolveRequired` | a `running` row exists (interrupted run) |

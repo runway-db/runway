@@ -18,5 +18,10 @@
       "released": true
     }
   ],
-  "verify_after": []
+  "verify_after": [
+    {
+      "name": "countries",
+      "revision": 1
+    }
+  ]
 }

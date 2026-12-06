@@ -754,8 +754,12 @@ impl<'p, A: Adapter> Migrator<'p, A> {
         }
 
         if self.options.baseline_verify {
+            let ends = baseline_end_points(&entries);
             for (scoped, entry) in &entries {
                 if let SequenceEntry::Change { name, revision, .. } = entry {
+                    if !ends.contains(&(scoped.name(), name.as_str(), *revision)) {
+                        continue;
+                    }
                     let change = scoped.engine.change(name, *revision).expect("loaded");
                     if let Some(verify) = &change.verify
                         && let Err(e) = self
@@ -1091,6 +1095,57 @@ fn label(entry: &SequenceEntry) -> String {
         SequenceEntry::Plan { name, .. } => format!("@{name}"),
         SequenceEntry::Change { name, .. } => name.clone(),
     }
+}
+
+/// `(package, change, revision)`.
+type ChangeKey<'a> = (&'a str, &'a str, u32);
+
+/// The changes a baseline verifies: those no other collected change comes
+/// after, following `requires` through all of the package's changes. A later
+/// change may legitimately undo what an earlier one's verify checks, as with
+/// re-verifying. If a collected change has no `requires` (runway 0.1.x),
+/// every change is verified.
+fn baseline_end_points<'a>(
+    entries: &[(&'a Scoped<'_>, &'a SequenceEntry)],
+) -> std::collections::HashSet<ChangeKey<'a>> {
+    use std::collections::{HashMap, HashSet};
+    let mut all = HashSet::new();
+    let mut packages: HashMap<&str, &EnginePackage> = HashMap::new();
+    let mut complete = true;
+    for (scoped, entry) in entries {
+        let SequenceEntry::Change { name, revision, .. } = entry else {
+            continue;
+        };
+        all.insert((scoped.name(), name.as_str(), *revision));
+        packages.insert(scoped.name(), scoped.engine);
+        let change = scoped.engine.change(name, *revision).expect("loaded");
+        complete &= change.manifest.requires.is_some();
+    }
+    if !complete {
+        return all;
+    }
+    let requires = |key: ChangeKey<'a>| -> Vec<ChangeKey<'a>> {
+        let (package, name, revision) = key;
+        packages[package]
+            .change(name, revision)
+            .and_then(|c| c.manifest.requires.as_ref())
+            .map(|r| {
+                r.iter()
+                    .map(|r| (package, r.name.as_str(), r.revision))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    // Everything before a collected change, transitively, is covered by it.
+    let mut covered = HashSet::new();
+    let mut stack: Vec<_> = all.iter().flat_map(|&key| requires(key)).collect();
+    while let Some(key) = stack.pop() {
+        if covered.insert(key) {
+            stack.extend(requires(key));
+        }
+    }
+    all.retain(|key| !covered.contains(key));
+    all
 }
 
 fn is_applied(history: &[HistoryRow], package: &str, entry: &SequenceEntry) -> bool {

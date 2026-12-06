@@ -40,6 +40,7 @@ Unknown fields are errors, so a typo can't skip an assertion.
       "target": { "package": "core", "entry": { "type": "plan", "name": "v1.0" } },
                                           // optional for apply, required for baseline;
                                           // for revert it's just an entry: { "type": "change", "name": "x", "revision": 1 }
+                                          // a change entry without "revision" means the change's newest revision
       "options": {                        // all optional
         "dev_package_policy": "refuse",   // warn | refuse | allow
         "verify_failure_policy": "error", // warn | error

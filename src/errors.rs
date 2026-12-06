@@ -24,4 +24,10 @@ pub enum PackageError {
     UnsupportedFormat(u32),
     #[error("{path}: step {index} must have exactly one of `sql` or `copy`")]
     InvalidStep { path: String, index: usize },
+    #[error("{path} names {name}@{revision}, which isn't in the sequence")]
+    UnknownChange {
+        path: String,
+        name: String,
+        revision: u32,
+    },
 }

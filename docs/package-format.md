@@ -107,7 +107,7 @@ The execution order for this package on this engine.
 | `type` | `"change"` or `"plan"`. |
 | `revision` | Changes only. Starts at 1. |
 | `released` | `true` if the entry is part of a locked plan. Released entries are frozen. The client uses this flag only to word errors ("released change modified" vs "unreleased change modified, run `runway rebase`"). |
-| `verify_after` | The changes whose verify steps are re-run after every successful migration: the end points among unreleased changes, plus the targets of the latest plan, leaving out revisions superseded by a later revision of the same change. Entries name the change (`create_users`), never its frozen directory (`create_users@1`). Precomputed by the packager. May be empty. |
+| `verify_after` | The changes whose verify steps are re-run after every successful migration: the end points among unreleased changes, plus the targets of the latest plan, leaving out revisions superseded by a later revision of the same change. Entries name the change (`create_users`), never its frozen directory (`create_users@1`). Precomputed by the packager. May be empty. Every entry must be a change in the sequence; clients refuse the package otherwise. |
 
 Plan markers have no scripts. They are recorded in history when reached.
 
@@ -118,7 +118,8 @@ Plan markers have no scripts. They are recorded in history when reached.
   "name": "create_users",
   "revision": 2,
   "hash": "9c1e…",
-  "revert_hash": "41ab…"
+  "revert_hash": "41ab…",
+  "requires": [{ "name": "create_users", "revision": 1 }, { "name": "roles", "revision": 1 }]
 }
 ```
 
@@ -126,6 +127,7 @@ Plan markers have no scripts. They are recorded in history when reached.
 |---|---|
 | `hash` | Opaque string. Clients compare it for **equality only**, against the hash recorded in history. It covers exactly what this engine runs for this change. |
 | `revert_hash` | Opaque string, or `null` if there is no revert script. Clients record it in history. Only the Runway CLI uses it (to find the old revert script during `runway rebase`). |
+| `requires` | The changes in this package that come right before this one: its `requires`, with a required plan replaced by the changes it contains, plus the revision this one replaces. Requirements on other packages aren't listed. Baselining uses it to find end points. Every entry must be a change in the sequence; clients refuse the package otherwise. Absent in packages built by runway 0.1.x; treat absent as unknown, not as empty. |
 
 ## `engines/<engine>/plans/<name>/plan.json`
 

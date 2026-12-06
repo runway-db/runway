@@ -102,7 +102,7 @@ runway rebase --url "sqlite://dev.db"
 It reverts everything applied since the first edited change, newest first, then applies the project again. Each revert script is found by the hash recorded when it was applied: the current script, or a version from git history. Released changes are never touched.
 
 ### 10. Take Over From Another Tool
-For a database another tool (e.g. Sqitch) already migrated, record changes as applied without running them. Verify scripts run first to confirm the schema matches:
+For a database another tool (e.g. Sqitch) already migrated, record changes as applied without running them. Verify scripts run first to confirm the schema matches, for the end points of what's being baselined (a later change may have altered what an earlier one's verify checks):
 ```bash
 runway baseline --url "postgres://…" --to create_users
 ```
