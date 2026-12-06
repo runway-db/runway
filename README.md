@@ -106,6 +106,7 @@ For a database another tool (e.g. Sqitch) already migrated, record changes as ap
 ```bash
 runway baseline --url "postgres://…" --to create_users
 ```
+Until then, `up` refuses a database that has tables but no Runway history, since it would run every change again. Pass `--force` to apply anyway.
 
 If a run is interrupted mid-script, `runway resolve <change> --applied|--failed` settles it after you've checked the database, and `runway unlock --yes` removes a lock whose owner is gone.
 

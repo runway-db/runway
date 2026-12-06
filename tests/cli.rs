@@ -140,3 +140,28 @@ fn up_fails_when_reverify_fails() {
         "{out}"
     );
 }
+
+#[test]
+fn up_refuses_tables_without_history_unless_forced() {
+    let dir = base();
+    let root = dir.path();
+    let db = root.join("dev.db");
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch("CREATE TABLE legacy (id int)")
+        .unwrap();
+
+    let (ok, out) = runway(root, &["up", "-u", "sqlite://dev.db"]);
+    assert!(!ok, "{out}");
+    assert!(
+        out.contains("no Runway history") && out.contains("legacy"),
+        "{out}"
+    );
+
+    let (ok, out) = runway(root, &["up", "-u", "sqlite://dev.db", "--force"]);
+    assert!(ok, "{out}");
+
+    // Once there's history, the guard is out of the way.
+    let (ok, out) = runway(root, &["up", "-u", "sqlite://dev.db"]);
+    assert!(ok, "{out}");
+}

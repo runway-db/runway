@@ -69,13 +69,18 @@ pub(crate) enum DevPolicy {
 
 /// What to do once connected.
 enum Op {
-    Apply(Option<Target>),
+    /// The target, and whether to apply to a database with tables but no
+    /// history.
+    Apply(Option<Target>, bool),
     Baseline(Target),
     Revert(String, Option<String>),
     Resolve(String, String, bool),
     Status,
     Unlock,
-    Rebase { yes: bool, dry_run: bool },
+    Rebase {
+        yes: bool,
+        dry_run: bool,
+    },
 }
 
 enum Outcome {
@@ -131,15 +136,21 @@ impl Connection {
         } else {
             None
         };
-        let context = Context {
+        let guard = matches!(op, Op::Apply(_, false));
+        let mut context = Context {
             project: project.as_ref(),
             packages: &packages,
             engine: &engine,
+            tables: Vec::new(),
         };
         match engine {
             DatabaseEngine::Sqlite => {
                 let mut conn = rusqlite::Connection::open(sqlite_path(&self.url))
                     .map_err(|e| format!("can't open SQLite database: {e}"))?;
+                if guard {
+                    context.tables =
+                        sqlite_tables(&conn).map_err(|e| format!("listing tables: {e}"))?;
+                }
                 let adapter = runway::adapters::SqliteAdapter::new(&mut conn);
                 run_op(
                     Migrator::new(adapter, &packages).with_options(options),
@@ -150,6 +161,10 @@ impl Connection {
             DatabaseEngine::Postgres => {
                 let mut client = postgres::Client::connect(&self.url, postgres::NoTls)
                     .map_err(|e| format!("can't connect to Postgres: {}", DbError::new(e)))?;
+                if guard {
+                    context.tables = postgres_tables(&mut client, &self.history_schema)
+                        .map_err(|e| format!("listing tables: {}", DbError::new(e)))?;
+                }
                 let adapter = runway::adapters::PostgresAdapter::new(&mut client)
                     .history_schema(&self.history_schema)
                     .restrict_history(self.restrict_history);
@@ -168,6 +183,55 @@ struct Context<'a> {
     project: Option<&'a Project>,
     packages: &'a [Package],
     engine: &'a DatabaseEngine,
+    /// Some of the tables already in the database, when `up` checks for them.
+    tables: Vec<String>,
+}
+
+/// How many existing tables `up` names when it refuses.
+const TABLES_SHOWN: usize = 5;
+
+fn sqlite_tables(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' \
+         AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' \
+         AND name NOT IN ('_runway_history', '_runway_lock') ORDER BY name LIMIT ?1",
+    )?;
+    stmt.query_map([TABLES_SHOWN as i64 + 1], |r| r.get(0))?
+        .collect()
+}
+
+/// Tables in the schemas on the search path, other than Runway's own.
+fn postgres_tables(
+    client: &mut postgres::Client,
+    history_schema: &str,
+) -> Result<Vec<String>, postgres::Error> {
+    let rows = client.query(
+        "SELECT table_schema || '.' || table_name FROM information_schema.tables \
+         WHERE table_schema = ANY (current_schemas(false)) AND table_schema <> $1 \
+         AND table_name NOT IN ('_runway_history', '_runway_lock') \
+         ORDER BY 1 LIMIT $2",
+        &[&history_schema, &(TABLES_SHOWN as i64 + 1)],
+    )?;
+    Ok(rows.iter().map(|r| r.get(0)).collect())
+}
+
+/// `up` on a database with tables but no history is usually a database
+/// another tool migrated: applying would run every change again.
+fn refuse_untracked(tables: &[String]) -> String {
+    let mut shown = tables
+        .iter()
+        .take(TABLES_SHOWN)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if tables.len() > TABLES_SHOWN {
+        shown.push_str(", …");
+    }
+    format!(
+        "the database has no Runway history but already has tables ({shown}). \
+         If another tool migrated it, record what it applied with `runway baseline`; \
+         to apply every change anyway, pass --force"
+    )
 }
 
 fn run_op<A: Adapter>(
@@ -218,6 +282,12 @@ fn run_op<A: Adapter>(
         }
         return m.apply(None).map(Outcome::Report).map_err(fail);
     }
+    if matches!(op, Op::Apply(_, false))
+        && !context.tables.is_empty()
+        && m.history().map_err(fail)?.is_empty()
+    {
+        return Err(refuse_untracked(&context.tables));
+    }
     run_plain(m, op).map_err(fail)
 }
 
@@ -242,7 +312,7 @@ fn run_plain<A: Adapter>(
     op: Op,
 ) -> Result<Outcome, MigrateError> {
     Ok(match op {
-        Op::Apply(target) => Outcome::Report(m.apply(target.as_ref())?),
+        Op::Apply(target, _) => Outcome::Report(m.apply(target.as_ref())?),
         Op::Baseline(target) => Outcome::Report(m.baseline(&target)?),
         Op::Revert(package, target) => Outcome::Report(m.revert(&package, target.as_deref())?),
         Op::Resolve(package, name, applied) => {
@@ -332,6 +402,10 @@ pub(crate) struct UpCommand {
     /// The default now; kept so older scripts still work
     #[arg(long, hide = true)]
     strict_verify: bool,
+
+    /// Apply even though the database has tables but no Runway history
+    #[arg(long)]
+    force: bool,
 }
 
 impl ExecutableCommand for UpCommand {
@@ -345,7 +419,10 @@ impl ExecutableCommand for UpCommand {
         // Failures are collected and reported after listing what was applied.
         options.verify_failure_policy = VerifyFailurePolicy::Warn;
         let result = self.connection.run(options, |main| {
-            Op::Apply(self.to.as_deref().map(|t| Connection::target(main, t)))
+            Op::Apply(
+                self.to.as_deref().map(|t| Connection::target(main, t)),
+                self.force,
+            )
         });
         let failed = matches!(&result, Ok(Outcome::Report(r)) if !r.verify_failures.is_empty());
         let status = finish(result, "applied");
