@@ -81,7 +81,7 @@ engines/
 | `engines` | Engines this package was compiled for. Each has a directory under `engines/`. |
 | `dependencies` | Other packages this one depends on, and the specific items it requires from each. A change requirement has no revision: any applied revision of that change meets it. The client checks that each required item exists in the supplied dependency package (for the engine in use). The dependency's version is chosen by the language's package manager; Runway only checks that what's required is present. |
 | `vars` | Run-time variables used by this package's steps, sorted by name, each with a `default` (a string, or `null` for none). See "Variables". |
-| `runway_version` | Version of the packager. Informational. |
+| `runway_version` | Version of the packager. Informational; `runway package --check` ignores it when the checking version is semver-compatible. |
 
 ## `engines/<engine>/metadata.json`
 

@@ -288,6 +288,11 @@ pub fn check(files: &PackageFiles, path: &Path) -> Result<(), BuildError> {
     for (name, bytes) in files {
         match existing.get(name) {
             None => changes.push(format!("  missing: {name}")),
+            Some(current) if name == "package.json" => {
+                if let Some(problem) = manifest_difference(current, bytes) {
+                    changes.push(format!("  changed: {name}{problem}"));
+                }
+            }
             Some(current) if current != bytes => changes.push(format!("  changed: {name}")),
             Some(_) => {}
         }
@@ -303,4 +308,83 @@ pub fn check(files: &PackageFiles, path: &Path) -> Result<(), BuildError> {
         path: PathBuf::from(path),
         changes: changes.join("\n"),
     })
+}
+
+/// Whether a committed `package.json` differs from a fresh one. The
+/// `runway_version` that built it only counts when it isn't semver-compatible
+/// with this one, so a patch release doesn't make every package stale.
+fn manifest_difference(current: &[u8], fresh: &[u8]) -> Option<String> {
+    if current == fresh {
+        return None;
+    }
+    let parse = |bytes: &[u8]| serde_json::from_slice::<serde_json::Value>(bytes).ok();
+    let (Some(mut current), Some(mut fresh)) = (parse(current), parse(fresh)) else {
+        return Some(String::new());
+    };
+    let take = |v: &mut serde_json::Value| {
+        v.as_object_mut()
+            .and_then(|o| o.remove("runway_version"))
+            .and_then(|v| v.as_str().map(str::to_string))
+    };
+    let (old, new) = (take(&mut current), take(&mut fresh));
+    if current != fresh {
+        return Some(String::new());
+    }
+    match (old, new) {
+        (Some(old), Some(new)) if !compatible(&old, &new) => Some(format!(
+            " (built by runway {old}, not compatible with {new})"
+        )),
+        (Some(_), Some(_)) => None,
+        _ => Some(String::new()),
+    }
+}
+
+/// Cargo's caret rule: the same major version, or for 0.x the same minor
+/// version, or for 0.0.x the same patch version.
+fn compatible(a: &str, b: &str) -> bool {
+    fn parts(v: &str) -> Option<(u64, u64, u64)> {
+        let core = v.split(['-', '+']).next()?;
+        let mut it = core.split('.').map(|p| p.parse::<u64>().ok());
+        Some((it.next()??, it.next()??, it.next()??))
+    }
+    match (parts(a), parts(b)) {
+        (Some((0, 0, p1)), Some((0, 0, p2))) => p1 == p2,
+        (Some((0, m1, _)), Some((0, m2, _))) => m1 == m2,
+        (Some((x1, _, _)), Some((x2, _, _))) => x1 == x2,
+        _ => a == b,
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+
+    #[test]
+    fn caret_compatibility() {
+        assert!(compatible("0.1.0", "0.1.7"));
+        assert!(!compatible("0.1.0", "0.2.0"));
+        assert!(compatible("1.2.0", "1.9.3"));
+        assert!(!compatible("1.9.0", "2.0.0"));
+        assert!(!compatible("0.0.1", "0.0.2"));
+        assert!(compatible("0.2.0-rc.1", "0.2.0"));
+    }
+
+    #[test]
+    fn manifests_differing_only_by_a_compatible_version_match() {
+        let m = |v: &str| format!(r#"{{"format":2,"name":"a","runway_version":"{v}"}}"#);
+        assert_eq!(
+            manifest_difference(m("0.1.0").as_bytes(), m("0.1.3").as_bytes()),
+            None
+        );
+        assert!(
+            manifest_difference(m("0.1.0").as_bytes(), m("0.2.0").as_bytes())
+                .unwrap()
+                .contains("not compatible")
+        );
+        let other = r#"{"format":2,"name":"b","runway_version":"0.1.3"}"#;
+        assert_eq!(
+            manifest_difference(m("0.1.0").as_bytes(), other.as_bytes()),
+            Some(String::new())
+        );
+    }
 }

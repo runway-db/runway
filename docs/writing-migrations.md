@@ -242,4 +242,6 @@ jobs:
 
 The last step is for projects that commit a built package, e.g. Go apps that
 embed it with `//go:embed`. It fails if someone changed a migration without
-rebuilding the package.
+rebuilding the package. A package built by an older Runway still counts as
+current when its `runway_version` is semver-compatible with the one checking
+(0.1.x with 0.1.y, 1.x with 1.y), and nothing else differs.
