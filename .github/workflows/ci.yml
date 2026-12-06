@@ -31,11 +31,11 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
-    # Not used by the tests yet; the locking, run-lifecycle and copy work
-    # will need a real Postgres server.
+    # For the Postgres tests in tests/migrate.rs and tests/conformance.rs,
+    # through DATABASE_URL.
     services:
       postgres:
-        image: postgres:17
+        image: postgres:18
         env:
           POSTGRES_USER: runway
           POSTGRES_PASSWORD: runway
