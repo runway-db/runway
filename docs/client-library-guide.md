@@ -120,7 +120,7 @@ Timestamps are text in `CURRENT_TIMESTAMP` format (UTC, second precision). Nothi
 
 Not specified yet. They come with the Rust adapters for those engines.
 
-Plans are stored with `revision = 0`. There is no migration path from the format 1 history table (`success` column): version 0.1 was never released.
+Plans are stored with `revision = 0`. There is no migration path from the format 1 history table (`success` column): format 1 was never released, and runway 0.1.0 already uses this table.
 
 ### What "applied" means
 

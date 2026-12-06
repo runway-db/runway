@@ -230,4 +230,4 @@ How to load is engine-specific; see the client guide. A copy step runs inside wh
 - Scripts are compiled step lists (`*.json`), not raw `.sql` files.
 - `verify_after` and `released` are new.
 
-There is **no compatibility requirement with format 1**: version 0.1 was never released.
+There is **no compatibility requirement with format 1**: it was never released. Runway 0.1.0, the first release, already writes format 2.
