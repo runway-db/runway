@@ -1,0 +1,13 @@
+target/
+.git/
+.github/
+.worktrees/
+.claude/
+conformance/
+docs/
+TODO.md
+*.db
+*.db-*
+*.runway
+.env
+.env.*
