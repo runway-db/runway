@@ -1,0 +1,24 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "release-type": "rust",
+  "bump-minor-pre-major": true,
+  "bootstrap-sha": "a747550aa2c2d2ce1ff12cf360e07ab93b98e205",
+  "packages": {
+    ".": {
+      "component": "runway-db",
+      "include-component-in-tag": false,
+      "exclude-paths": ["cli"]
+    },
+    "cli": {
+      "component": "runway-cli"
+    }
+  },
+  "plugins": [
+    "cargo-workspace",
+    {
+      "type": "linked-versions",
+      "groupName": "runway",
+      "components": ["runway-db", "runway-cli"]
+    }
+  ]
+}
