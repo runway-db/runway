@@ -1,0 +1,43 @@
+name: Run checks
+
+# A repository admin commenting `/run-checks` on a pull request starts CI on
+# its branch. Pull requests opened with GITHUB_TOKEN (release-please's) don't
+# start CI themselves, but a workflow_dispatch from here does, and its checks
+# show on the pull request.
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  dispatch:
+    if: github.event.issue.pull_request && startsWith(github.event.comment.body, '/run-checks')
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PR: ${{ github.event.issue.number }}
+      COMMENTER: ${{ github.event.comment.user.login }}
+    steps:
+      - name: Only admins
+        run: |
+          permission=$(gh api "repos/$GH_REPO/collaborators/$COMMENTER/permission" --jq .permission)
+          if [ "$permission" != admin ]; then
+            echo "::error::$COMMENTER has $permission permission; /run-checks needs admin"
+            exit 1
+          fi
+      - name: Start CI on the pull request's branch
+        run: |
+          read -r head_repo branch < <(gh pr view "$PR" --json headRepository,headRepositoryOwner,headRefName \
+            --jq '"\(.headRepositoryOwner.login)/\(.headRepository.name) \(.headRefName)"')
+          if [ "$head_repo" != "$GH_REPO" ]; then
+            echo "::error::#$PR comes from $head_repo; its pull_request checks already run"
+            exit 1
+          fi
+          gh workflow run ci.yml --ref "$branch"
+          echo "Started CI on $branch for #$PR"
