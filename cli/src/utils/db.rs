@@ -18,9 +18,7 @@ impl Db {
             DatabaseEngine::Sqlite => rusqlite::Connection::open(sqlite_path(url))
                 .map(Db::Sqlite)
                 .map_err(|e| format!("can't open SQLite database: {e}")),
-            DatabaseEngine::Postgres => postgres::Client::connect(url, postgres::NoTls)
-                .map(Db::Postgres)
-                .map_err(|e| format!("can't connect to Postgres: {}", DbError::new(e))),
+            DatabaseEngine::Postgres => crate::utils::pg::connect(url).map(Db::Postgres),
             other => Err(format!("{other} isn't supported yet")),
         }
     }

@@ -200,7 +200,7 @@ pub(crate) struct CheckCommand {
 /// A scratch database, dropped afterwards.
 struct Scratch {
     db: Option<Db>,
-    drop: Option<(String, String)>,
+    drop: Option<(crate::utils::pg::Target, String)>,
 }
 
 impl Scratch {
@@ -215,8 +215,8 @@ impl Scratch {
             DatabaseEngine::Postgres => {
                 let url = url.ok_or("checking Postgres needs --url (a server to use)")?;
                 let name = format!("runway_check_{}_{label}", std::process::id());
-                let mut admin =
-                    postgres::Client::connect(url, postgres::NoTls).map_err(|e| e.to_string())?;
+                let target = crate::utils::pg::Target::parse(url)?;
+                let mut admin = target.connect()?;
                 // Separately: CREATE DATABASE can't run in a transaction block,
                 // which a multi-statement batch is.
                 for sql in [
@@ -227,12 +227,12 @@ impl Scratch {
                         format!("can't create a scratch database: {}", DbError::new(e))
                     })?;
                 }
-                let mut config: postgres::Config = url.parse().map_err(|e| format!("{e}"))?;
+                let mut config = target.config.clone();
                 config.dbname(&name);
-                let client = config.connect(postgres::NoTls).map_err(|e| e.to_string())?;
+                let client = target.connect_to(&config)?;
                 Ok(Self {
                     db: Some(Db::Postgres(client)),
-                    drop: Some((url.to_string(), name)),
+                    drop: Some((target, name)),
                 })
             }
             other => Err(format!("{other} isn't supported yet")),
@@ -247,8 +247,8 @@ impl Scratch {
 impl Drop for Scratch {
     fn drop(&mut self) {
         self.db = None;
-        if let Some((url, name)) = &self.drop
-            && let Ok(mut admin) = postgres::Client::connect(url, postgres::NoTls)
+        if let Some((target, name)) = &self.drop
+            && let Ok(mut admin) = target.connect()
         {
             let _ = admin.batch_execute(&format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"));
         }

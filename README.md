@@ -61,6 +61,18 @@ runway status --url "sqlite://dev.db"
 ```
 Scripts own their transactions: wrap them in `BEGIN; … COMMIT;` where the engine supports transactional DDL. `--set` fills in run-time variables written psql-style as `:"app_role"` (an identifier) or `:'label'` (a string literal).
 
+Postgres URLs (or libpq `key=value` strings, with `--engine postgres`) take libpq's TLS settings, `sslmode` and `sslrootcert`, or `PGSSLMODE` and `PGSSLROOTCERT` from the environment:
+- `disable` turns TLS off.
+- `prefer` (the default) and `allow` use TLS when the server offers it, without checking its certificate.
+- `require` always uses TLS. Like libpq, it checks the certificate only when there's a root certificate: `sslrootcert`, or `~/.postgresql/root.crt`.
+- `verify-ca` checks that the certificate chains to a trusted root.
+- `verify-full` also checks that it names the host. Use it for databases reached over a network you don't control:
+  ```bash
+  runway up --url "postgres://app@db.example.com/app?sslmode=verify-full"
+  ```
+
+The trusted roots are those in `sslrootcert`'s file. With `sslrootcert=system`, or no `sslrootcert` in the verify modes, they are the operating system's; libpq would need a root file there. Client certificates (`sslcert`, `sslkey`) aren't supported yet.
+
 ### 4. Create a Plan
 Group recent changes into a versioned plan:
 ```bash

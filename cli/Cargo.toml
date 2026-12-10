@@ -26,6 +26,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = "0.38"
 postgres = "0.19"
+# TLS for Postgres connections: rustls (aws-lc-rs), roots from the OS.
+rustls = "0.23"
+rustls-native-certs = "0.8"
+tokio-postgres-rustls = { version = "0.14", features = ["aws-lc-rs"] }
 
 [dev-dependencies]
 tempfile = "3"
