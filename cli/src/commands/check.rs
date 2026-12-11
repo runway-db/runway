@@ -15,12 +15,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-fn parse_var(text: &str) -> Result<(String, String), String> {
-    text.split_once('=')
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .ok_or_else(|| format!("expected NAME=VALUE, got `{text}`"))
-}
-
 fn sql_files(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
     if !dir.is_dir() {
         return Ok(());
@@ -145,8 +139,9 @@ pub(crate) struct TestCommand {
     #[arg(short, long, env = "DATABASE_URL")]
     url: String,
 
-    /// Set a variable (repeatable)
-    #[arg(long = "set", value_name = "NAME=VALUE", value_parser = parse_var)]
+    /// Set a run-time variable (repeatable). RUNWAY_SET_<NAME> environment
+    /// variables set them too; --set wins
+    #[arg(long = "set", value_name = "NAME=VALUE", value_parser = crate::utils::vars::parse)]
     vars: Vec<(String, String)>,
 }
 
@@ -156,7 +151,7 @@ impl ExecutableCommand for TestCommand {
             let project = Project::load(&self.path).map_err(|e| e.to_string())?;
             let engine = resolve_engine(self.engine.as_ref(), &self.url)?;
             let mut db = Db::connect(&engine, &self.url)?;
-            let vars = self.vars.iter().cloned().collect();
+            let vars = crate::utils::vars::collect(&self.vars);
             Ok(report_tests(&run_tests(&mut db, &project, &vars)?))
         })();
         match result {
@@ -192,8 +187,9 @@ pub(crate) struct CheckCommand {
     #[arg(short, long, env = "DATABASE_URL")]
     url: Option<String>,
 
-    /// Set a variable (repeatable)
-    #[arg(long = "set", value_name = "NAME=VALUE", value_parser = parse_var)]
+    /// Set a run-time variable (repeatable). RUNWAY_SET_<NAME> environment
+    /// variables set them too; --set wins
+    #[arg(long = "set", value_name = "NAME=VALUE", value_parser = crate::utils::vars::parse)]
     vars: Vec<(String, String)>,
 }
 
@@ -366,7 +362,7 @@ impl CheckCommand {
         let project = Project::load(&self.path).map_err(|e| e.to_string())?;
         let engine = self.engine(&project)?;
         let packages = load_with_dependencies(&project).map_err(|e| e.to_string())?;
-        let vars: BTreeMap<String, String> = self.vars.iter().cloned().collect();
+        let vars = crate::utils::vars::collect(&self.vars);
         let options = || Options {
             vars: vars.clone(),
             dev_package_policy: DevPackagePolicy::Allow,

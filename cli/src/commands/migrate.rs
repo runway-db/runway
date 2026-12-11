@@ -11,7 +11,6 @@ use runway::migrate::{
     DevPackagePolicy, MigrateError, Migrator, Options, Report, Target, VerifyFailurePolicy,
 };
 use runway::{DatabaseEngine, Package};
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -35,8 +34,9 @@ pub(crate) struct Connection {
     #[arg(short, long, env = "DATABASE_URL")]
     url: String,
 
-    /// Set a run-time variable (repeatable)
-    #[arg(long = "set", value_name = "NAME=VALUE", value_parser = parse_var)]
+    /// Set a run-time variable (repeatable). RUNWAY_SET_<NAME> environment
+    /// variables set them too; --set wins
+    #[arg(long = "set", value_name = "NAME=VALUE", value_parser = crate::utils::vars::parse)]
     vars: Vec<(String, String)>,
 
     /// How long to wait for another run's lock, in seconds
@@ -52,12 +52,6 @@ pub(crate) struct Connection {
     /// run, for history kept in a schema other roles can use
     #[arg(long, env = "RUNWAY_RESTRICT_HISTORY")]
     restrict_history: bool,
-}
-
-fn parse_var(text: &str) -> Result<(String, String), String> {
-    text.split_once('=')
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .ok_or_else(|| format!("expected NAME=VALUE, got `{text}`"))
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -114,7 +108,7 @@ impl Connection {
     fn options(&self) -> Options {
         Options {
             lock_timeout: Duration::from_secs(self.lock_timeout),
-            vars: self.vars.iter().cloned().collect::<BTreeMap<_, _>>(),
+            vars: crate::utils::vars::collect(&self.vars),
             runner: format!("runway/{}", env!("CARGO_PKG_VERSION")),
             ..Options::default()
         }

@@ -198,3 +198,48 @@ fn baseline_takes_a_dev_package_policy() {
     );
     assert!(!ok && out.contains("possible values"), "{out}");
 }
+
+#[test]
+fn variables_come_from_the_environment_and_set() {
+    let dir = project(&[
+        ("runway.toml", "name = \"app\"\nengines = [\"sqlite\"]\n"),
+        ("changes/a/change.toml", ""),
+        (
+            "changes/a/deploy.sql",
+            "CREATE TABLE :\"table\" (id int);\n",
+        ),
+    ]);
+    let root = dir.path();
+    let up = |db: &str, set: &[&str]| {
+        let mut args = vec!["up", "-u", db];
+        args.extend(set);
+        let out = Command::new(env!("CARGO_BIN_EXE_runway"))
+            .current_dir(root)
+            .env_remove("DATABASE_URL")
+            .env("RUNWAY_SET_table", "from_env")
+            .args(&args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    let tables = |db: &str| -> Vec<String> {
+        let conn = rusqlite::Connection::open(root.join(db)).unwrap();
+        let mut stmt = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_runway%' ESCAPE '\\'")
+            .unwrap();
+        stmt.query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+
+    up("sqlite://env.db", &[]);
+    assert_eq!(tables("env.db"), ["from_env"]);
+
+    up("sqlite://set.db", &["--set", "table=from_set"]);
+    assert_eq!(tables("set.db"), ["from_set"]);
+}

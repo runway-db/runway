@@ -71,7 +71,7 @@ runway up --url "sqlite://dev.db"
 runway up --url "postgres://app@localhost/app" --set app_role=web
 runway status --url "sqlite://dev.db"
 ```
-Scripts own their transactions: wrap them in `BEGIN; … COMMIT;` where the engine supports transactional DDL. `--set` fills in run-time variables written psql-style as `:"app_role"` (an identifier) or `:'label'` (a string literal).
+Scripts own their transactions: wrap them in `BEGIN; … COMMIT;` where the engine supports transactional DDL. `--set` fills in run-time variables written psql-style as `:"app_role"` (an identifier) or `:'label'` (a string literal); `RUNWAY_SET_app_role=web` in the environment does too.
 
 Postgres URLs (or libpq `key=value` strings, with `--engine postgres`) take libpq's TLS settings, `sslmode` and `sslrootcert`, or `PGSSLMODE` and `PGSSLROOTCERT` from the environment:
 - `disable` turns TLS off.

@@ -57,7 +57,8 @@ GRANT SELECT ON users TO :"app_role";      -- quoted as an identifier
 COMMENT ON TABLE users IS :'description';  -- quoted as a string literal
 ```
 
-Values come from `--set app_role=web` or `Options::vars`. Defaults go under
+Values come from `--set app_role=web`, a `RUNWAY_SET_app_role=web` environment
+variable (`--set` wins), or `Options::vars`. Defaults go under
 `[vars]` in `runway.toml`. Run-time values never affect a change's hash. A
 `\set name value` line in a script, and an unquoted `:name`, are filled in at
 packaging time instead.
