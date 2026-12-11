@@ -2170,7 +2170,7 @@ dependencies = [
 
 [[package]]
 name = "runway-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "clap",
  "env_logger",
@@ -2190,7 +2190,7 @@ dependencies = [
 
 [[package]]
 name = "runway-db"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bytes",
  "env_logger",
