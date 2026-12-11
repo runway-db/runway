@@ -172,6 +172,7 @@ If your deploy role is itself named `runway`, Postgres's default `search_path` (
 
 - [Package Format](docs/package-format.md): Technical details of the portable ZIP migration package.
 - [Writing Migrations](docs/writing-migrations.md): Transactions, variables, order independence, verify scripts, database tests, revisions, rebase, and checking in CI.
+- [Deploying Migrations as a Container](docs/deploying.md): An image of your migrations, run as a Kubernetes Job before your application (Argo CD, Helm).
 - [Client Library Guide](docs/client-library-guide.md): Instructions for implementing Runway SDKs in other languages.
 
 ## Development
