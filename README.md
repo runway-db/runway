@@ -36,6 +36,12 @@ cargo install runway-cli
 
 That installs the `runway` command. From a checkout, use `cargo install --path cli`. The library is the separate `runway-db` crate (imported as `runway`).
 
+Or install a signed release binary (Linux x64 and arm64, macOS arm64, Windows x64) with [packslip](https://packslip.dev), which checks it against the signature this repository's release workflow made:
+```bash
+packslip install runway-db/runway
+```
+The archives are also attached to each `runway-cli-v…` release on GitHub. The Linux binaries need glibc 2.39 or newer.
+
 Or run the container image (amd64 and arm64), which works in `/work`:
 ```bash
 docker run --rm -v "$PWD:/work" ghcr.io/runway-db/runway:latest up --url "postgres://app@db/app?sslmode=verify-full"
