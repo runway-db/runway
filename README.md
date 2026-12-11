@@ -36,6 +36,12 @@ cargo install runway-cli
 
 That installs the `runway` command. From a checkout, use `cargo install --path cli`. The library is the separate `runway-db` crate (imported as `runway`).
 
+Or run the container image (amd64 and arm64), which works in `/work`:
+```bash
+docker run --rm -v "$PWD:/work" ghcr.io/runway-db/runway:latest up --url "postgres://app@db/app?sslmode=verify-full"
+```
+Tags are released versions (`0.2.1`), minor versions (`0.2`) and `latest`. The image is rebuilt when its distroless base image gets updates, so a version tag can move to a new image; pin a digest to stay on one image.
+
 ## CLI Usage
 
 ### 1. Initialize a Project

@@ -7,6 +7,8 @@
 #   docker build --secret id=ca,src=proxy-ca.pem -t runway .
 
 ARG RUST_VERSION=1
+# The release workflow pins this by digest, and rebuilds when it changes.
+ARG BASE_IMAGE=gcr.io/distroless/cc-debian13:nonroot
 
 FROM rust:${RUST_VERSION}-slim-trixie AS build
 WORKDIR /src
@@ -18,7 +20,7 @@ RUN --mount=type=secret,id=ca,required=false \
     && cargo build --release --locked -p runway-cli \
     && cp target/release/runway /runway
 
-FROM gcr.io/distroless/cc-debian13:nonroot
+FROM ${BASE_IMAGE}
 COPY --from=build /runway /usr/local/bin/runway
 WORKDIR /work
 ENTRYPOINT ["/usr/local/bin/runway"]
