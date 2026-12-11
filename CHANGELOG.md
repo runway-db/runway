@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.1](https://github.com/runway-db/runway/compare/v0.2.0...v0.2.1) (2026-12-11)
+
+
+### Features
+
+* connect to Postgres over TLS ([acf9ce4](https://github.com/runway-db/runway/commit/acf9ce4ada29380ba246272564ca6744773a4a49))
+* run-time variables from RUNWAY_SET_&lt;NAME&gt; environment variables ([be4505e](https://github.com/runway-db/runway/commit/be4505eb58ad545e00a750e2398b26dc259f3286))
+
 ## [0.2.0](https://github.com/runway-db/runway/compare/v0.1.0...v0.2.0) (2026-12-10)
 
 
